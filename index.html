@@ -87,6 +87,50 @@
         <div id="programs" class="programs"></div>
       </section>
 
+      <section class="page" data-page="fert" hidden>
+        <div class="card fert-status">
+          <div class="card-head">
+            <h2 class="card-title">מצב הדישון</h2>
+            <span class="muted small" id="fertAge"></span>
+          </div>
+          <div class="fert-state">
+            <span class="lamp" aria-hidden="true"></span>
+            <div>
+              <div class="big" id="fertState">—</div>
+              <div class="muted small" dir="ltr" id="fertStateEn"></div>
+            </div>
+          </div>
+          <dl class="fert-facts">
+            <div><dt>קבוצה</dt><dd id="fertGroup">—</dd></div>
+            <div><dt>הפעלה</dt><dd id="fertMode">—</dd></div>
+          </dl>
+          <div id="fertTank" hidden>
+            <div class="fert-tank-head"><span>מיכל הדשן</span><span id="fertTankText"></span></div>
+            <div class="tankbar" role="img" id="fertTankBar"><span></span></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">פעולות</h2>
+          <div class="fert-start">
+            <label>קבוצה
+              <select id="fertGroupSel"></select>
+            </label>
+            <button class="btn primary" id="fertStart" type="button">התחל דישון</button>
+          </div>
+          <div class="fert-actions">
+            <button class="btn" id="fertPause" type="button">השהה</button>
+            <button class="btn" id="fertResume" type="button">המשך</button>
+            <button class="btn danger-outline" id="fertStop" type="button">עצור דישון</button>
+            <button class="btn" id="fertReset" type="button">נקה דוח וסיים</button>
+          </div>
+          <p class="hint" id="fertHint"></p>
+        </div>
+        <p class="hint">
+          הגדרות הדישון (דשנים, תמיסות, מיכל וקבוצות ברזים) נעשות רק בדף הדישון של הבקר.
+          תשובות הבקר מופיעות כהודעה ובדף מערכת.
+        </p>
+      </section>
+
       <section class="page" data-page="system" hidden>
         <div class="card">
           <h2 class="card-title">פקודות לבקר</h2>
@@ -124,6 +168,10 @@
     <button type="button" data-page="programs">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>
       <span>תוכניות</span>
+    </button>
+    <button type="button" data-page="fert" id="tabFert" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v5l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3M7.5 14h9"/></svg>
+      <span>דישון</span>
     </button>
     <button type="button" data-page="system">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"/></svg>

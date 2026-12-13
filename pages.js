@@ -12,6 +12,8 @@
  *   <device>/programs/day          d<day>s<h>:<mm>t<tap>:<minutes>...E   replaces that day
  *   <device>/programs/liters       d<day>s<h>:<mm>t<tap>:<liters>...E    adds to that day
  *   <device>/programs/tap          d<day>t<tap>s<hh>:<mm>e<hh>:<mm>...E  up to 3 ranges
+ *   <device>/fert/status           retained JSON, fertilizer state (FERTILIZER_MODULE)
+ *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset
  * The controller publishes without retain. The app keeps its own copy of what it
  * receives, and when the broker runs the history recorder (broker/recorder) it
  * also gets the retained summary history/<device> on connect, which covers the
@@ -27,7 +29,16 @@ const MOIST_MIN = 700;
 const MOIST_MAX = 2300;
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת']; // firmware day 1 = Sunday
 const DAYS_SHORT = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
-const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', system: 'מערכת' };
+const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', fert: 'דישון', system: 'מערכת' };
+const FERT_GROUPS = 10; // firmware GROUPS: 0..9
+// fertilization_state -> Hebrew (Fertilizer.cpp fertStates); 150 = finished, report shown
+const FERT_STATES = {
+  0: 'ממתין', 1: 'בודק הגדרות', 2: 'בדיקת מיכל', 3: 'סחרור מיכל', 4: 'הפעלת משאבה ראשית',
+  5: 'חישוב ליטרים', 6: 'חישוב כמויות', 7: 'משקה', 8: 'ממלא מיכל', 9: 'מושהה',
+  10: 'חישוב ליטרים', 11: 'בוחר תמיסה', 12: 'מזריק דשן', 13: 'מושהה', 14: 'סחרור מיכל',
+  15: 'משקה', 16: 'משקה', 17: 'ממלא מיכל', 18: 'ממלא מיכל', 20: 'מחליף ברז',
+  21: 'משקה (שלב משאבה)', 22: 'משקה (שלב ראשי)', 98: 'נעצר', 99: 'מסיים דישון', 150: 'הדישון הסתיים',
+};
 const PROGRAM_MAX_TAP = 9; // the firmware's program parsers accept taps 1..9
 const LATEST_END = 23 * 60; // programs/day must end by 23:00
 
@@ -57,7 +68,7 @@ const Pages = (() => {
   // ---------- storage ----------
 
   function emptyData() {
-    return { moisture: {}, switches: {}, flow: [], alerts: [] };
+    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null };
   }
 
   function readAll() {
@@ -110,6 +121,14 @@ const Pages = (() => {
       trim(data.flow, LIMITS.flow);
       save();
       if (current === 'water') renderWater();
+    } else if (rest === 'fert/status') {
+      let st;
+      try { st = JSON.parse(text); } catch { return; }
+      if (!st || typeof st !== 'object') return;
+      data.fert = { ...st, ts: now };
+      save();
+      renderFertTab();
+      if (current === 'fert') renderFert();
     } else if (/^alert(\/|$)/.test(rest)) {
       const msg = text.trim();
       if (!msg) return;
@@ -122,7 +141,7 @@ const Pages = (() => {
   }
 
   function subscriptions(device) {
-    return [`${device}/sensors/#`, `${device}/alert/#`];
+    return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`];
   }
 
   // Separate, because a broker without the recorder may refuse it.
@@ -617,6 +636,88 @@ const Pages = (() => {
     $('#clearAlerts').hidden = data.alerts.length === 0;
   }
 
+  // ---------- fertilizer ----------
+
+  // The tab shows only for controllers that report a fertilizer state.
+  function renderFertTab() {
+    $('#tabFert').hidden = !data.fert;
+  }
+
+  function buildFert() {
+    const sel = $('#fertGroupSel');
+    const keep = sel.value;
+    sel.innerHTML = '';
+    for (let g = 0; g < FERT_GROUPS; g++) sel.append(h('option', { value: String(g), text: `קבוצה ${g}` }));
+    if (keep) sel.value = keep;
+  }
+
+  function fertSend(payload, label, question) {
+    if (question && !confirm(question)) return;
+    publish('command/', payload, () => toast(`נשלח: ${label}. ממתין לתשובת הבקר…`));
+  }
+
+  function renderFert() {
+    const f = data.fert;
+    const card = $('.fert-status');
+    const online = isConnected();
+    if (!f) {
+      $('#fertState').textContent = 'אין נתונים';
+      $('#fertStateEn').textContent = '';
+      $('#fertAge').textContent = '';
+      $('#fertGroup').textContent = '—';
+      $('#fertMode').textContent = '—';
+      $('#fertTank').hidden = true;
+    } else {
+      const run = f.run === 1, done = f.done === 1, paused = run && f.paused === 1;
+      card.dataset.run = run ? '1' : '0';
+      card.dataset.paused = paused ? '1' : '0';
+      let label = !f.on ? 'מודול הדישון כבוי' : paused ? 'מושהה' : (FERT_STATES[f.state] || f.name || '—');
+      $('#fertState').textContent = label;
+      $('#fertStateEn').textContent = f.on && f.name && f.name !== 'UNKNOWN' ? `${f.name} · ${f.report || ''}` : '';
+      $('#fertAge').textContent = 'עודכן ' + ago(f.ts);
+      $('#fertGroup').textContent = run || done ? String(f.group) : '—';
+      $('#fertMode').textContent = run || done ? (f.manual ? 'ידנית' : 'מתוזמנת') : '—';
+      const hasTank = f.tankMax > 0;
+      $('#fertTank').hidden = !hasTank;
+      if (hasTank) {
+        const pct = Math.max(0, Math.min(100, (f.tank / f.tankMax) * 100));
+        $('#fertTankBar span').style.width = pct + '%';
+        $('#fertTankBar').setAttribute('aria-label', `${f.tank} מתוך ${f.tankMax} ליטר`);
+        $('#fertTankText').textContent = `${f.tank} / ${f.tankMax} ליטר`;
+      }
+    }
+
+    const on = !!f && f.on === 1;
+    const run = on && f.run === 1, done = on && f.done === 1, paused = run && f.paused === 1;
+    $('#fertStart').disabled = !online || !on || run || done;
+    $('#fertGroupSel').disabled = !online || !on || run || done;
+    $('#fertPause').hidden = !run || paused;
+    $('#fertResume').hidden = !paused;
+    $('#fertStop').hidden = !run;
+    $('#fertReset').hidden = !done;
+    for (const id of ['#fertPause', '#fertResume', '#fertStop', '#fertReset']) $(id).disabled = !online;
+    $('#fertHint').textContent =
+      !online ? 'אין חיבור לבקר.' :
+      !f ? 'הבקר עוד לא דיווח על מצב הדישון.' :
+      !on ? 'מודול הדישון כבוי בבקר.' :
+      done ? 'הדישון הסתיים. אחרי שבדקת את הדוח בבקר, נקה אותו כדי לאפשר דישון חדש.' :
+      run ? `דישון קבוצה ${f.group} פועל.` :
+      'בחר קבוצת ברזים והתחל. הבקר בודק את ההגדרות לפני שהוא מתחיל.';
+  }
+
+  function setupFert() {
+    $('#fertStart').addEventListener('click', () => {
+      const g = $('#fertGroupSel').value;
+      fertSend(`fert:${g}`, `התחלת דישון לקבוצה ${g}`, `להתחיל דישון לקבוצה ${g}?`);
+    });
+    $('#fertPause').addEventListener('click', () => fertSend('fertpause', 'השהיית דישון'));
+    $('#fertResume').addEventListener('click', () => fertSend('fertresume', 'המשך דישון'));
+    $('#fertStop').addEventListener('click', () =>
+      fertSend('fertstop', 'עצירת דישון', 'לעצור את הדישון? לא ניתן להמשיך אותו אחר כך.'));
+    $('#fertReset').addEventListener('click', () =>
+      fertSend('fertreset', 'ניקוי דוח הדישון', 'לנקות את דוח הדישון והשגיאות בבקר?'));
+  }
+
   function renderBadge() {
     const b = $('#alertBadge');
     b.hidden = unread === 0;
@@ -627,6 +728,7 @@ const Pages = (() => {
     const online = isConnected();
     document.querySelectorAll('#commands button, #advCommands button').forEach(b => { b.disabled = !online; });
     refreshPrograms();
+    if (current === 'fert') renderFert();
   }
 
   // ---------- publish ----------
@@ -654,6 +756,7 @@ const Pages = (() => {
     if (page === 'sensors') renderSensors();
     if (page === 'water') renderWater();
     if (page === 'system') renderAlerts();
+    if (page === 'fert') renderFert();
     window.scrollTo(0, 0);
   }
 
@@ -668,8 +771,12 @@ const Pages = (() => {
       save();
       renderAlerts();
     });
+    setupFert();
     // refresh "x minutes ago" labels
-    setInterval(() => { if (current === 'sensors') renderSensors(); }, 60000);
+    setInterval(() => {
+      if (current === 'sensors') renderSensors();
+      if (current === 'fert') renderFert();
+    }, 60000);
   }
 
   // Called by app.js whenever the device or connection settings change.
@@ -679,6 +786,8 @@ const Pages = (() => {
     if (settings.demo && !data.flow.length && !Object.keys(data.moisture).length) seedDemo();
     buildPrograms();
     buildSystem();
+    buildFert();
+    renderFertTab();
     renderBadge();
     go(location.hash.slice(1));
   }

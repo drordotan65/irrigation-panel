@@ -449,6 +449,45 @@ function createDemoClient(count) {
     send(`${d}/sensors/moisture${id}`, String(moist[id]));
   }, 8000);
   const replies = { sendip: '192.168.1.50', getpublicip: '203.0.113.7' };
+  // a fertilizer that runs a short made-up program (like Mqtt.cpp fert_mqtt_*)
+  const fert = { on: 1, run: 0, done: 0, state: 0, group: 0, paused: 0, manual: 0, tank: 64, tankMax: 100 };
+  const FERT_NAMES = { 0: 'IDLE', 1: 'CONFIG', 12: 'INJECT FERTILIZER', 13: 'FERTILIZING PAUSED', 15: 'WATERING', 98: 'ERROR_PAUSED', 150: 'UNKNOWN' };
+  const fertStatus = () => send(`${d}/fert/status`, JSON.stringify({
+    ...fert, name: FERT_NAMES[fert.paused ? 13 : fert.state] || 'UNKNOWN',
+    report: fert.paused ? 'PAUSED' : fert.run ? 'RUNNING' : 'NON' }));
+  setTimeout(fertStatus, 500);
+  const fertStep = () => {
+    clearTimeout(timers.fert);
+    if (!fert.run || fert.paused) return;
+    timers.fert = setTimeout(() => {
+      if (fert.state === 1) fert.state = 12;
+      else if (fert.state === 12) { fert.state = 15; fert.tank = Math.max(0, fert.tank - 18); }
+      else { fert.run = 0; fert.done = 1; fert.state = 150; send(`${d}/alert/`, `דישון קבוצה ${fert.group} הסתיים`); }
+      fertStatus();
+      fertStep();
+    }, 5000);
+  };
+  const fertCommand = cmd => {
+    const reply = t => send(`${d}/alert/`, 'דישון: ' + t);
+    let m;
+    if ((m = cmd.match(/^fert:(\d)$/))) {
+      if (fert.done) return reply('הדישון הקודם הסתיים. נקה את הדוח לפני דישון חדש');
+      if (fert.run) return reply(`כבר פועל דישון לקבוצה ${fert.group}`);
+      Object.assign(fert, { run: 1, state: 1, group: +m[1], paused: 0, manual: 1 });
+      reply(`התחיל דישון לקבוצה ${m[1]}`);
+    } else if (['fertpause', 'fertresume', 'fertstop'].includes(cmd)) {
+      if (!fert.run) return reply('אין דישון פעיל');
+      if (cmd === 'fertpause') { fert.paused = 1; reply('הושהה'); }
+      if (cmd === 'fertresume') { fert.paused = 0; reply('ממשיך'); }
+      if (cmd === 'fertstop') { Object.assign(fert, { run: 0, done: 1, paused: 0, state: 150 }); reply('מפסיק דישון'); }
+    } else if (cmd === 'fertreset') {
+      if (fert.run) return reply('הדישון עדיין פועל. עצור אותו קודם');
+      Object.assign(fert, { done: 0, state: 0, manual: 0, tank: 64 });
+      reply('הדוח נוקה, מוכן לדישון חדש');
+    } else return;
+    fertStatus();
+    fertStep();
+  };
   return {
     on(evt, fn) { if (evt === 'message') listeners.push(fn); },
     subscribe() {},
@@ -456,6 +495,7 @@ function createDemoClient(count) {
       cb && cb();
       if (topic.endsWith('/command/')) {
         if (replies[payload]) send(`${d}/alert/`, replies[payload]);
+        if (payload.startsWith('fert')) fertCommand(payload);
         return;
       }
       const m = topic.match(/\/valves\/set\/tap(\d+)$/);

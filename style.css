@@ -290,7 +290,8 @@ body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
   bottom: 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   background: var(--card);
   border-top: 1px solid var(--line);
   padding-bottom: env(safe-area-inset-bottom);
@@ -310,6 +311,7 @@ body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
   cursor: pointer;
   min-height: 56px;
 }
+.tabbar button[hidden] { display: none; }
 .tabbar svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tabbar button[aria-current="page"] { color: var(--primary); font-weight: 700; }
 .tabbar button[aria-current="page"] svg { stroke-width: 2.3; }
@@ -439,3 +441,21 @@ select {
 .cmd .btn { min-width: 70px; }
 .advanced { margin-top: 6px; }
 .advanced summary { cursor: pointer; color: var(--muted); font-size: .9rem; padding: 8px 0; }
+
+/* fertilizer */
+.fert-state { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; }
+.fert-state .lamp { flex: none; }
+.fert-status[data-run="1"] .lamp { background: var(--on); }
+.fert-status[data-paused="1"] .lamp { background: var(--warn); }
+.fert-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
+.fert-facts dt { color: var(--muted); font-size: .8rem; }
+.fert-facts dd { margin: 0; font-weight: 600; }
+.fert-tank-head { display: flex; justify-content: space-between; font-size: .85rem; margin-bottom: 6px; }
+.fert-tank-head span:last-child { font-variant-numeric: tabular-nums; color: var(--muted); }
+.tankbar { height: 12px; border-radius: 6px; background: var(--line); overflow: hidden; direction: ltr; }
+.tankbar span { display: block; height: 100%; width: 0; background: var(--primary); border-radius: 6px; }
+.fert-start { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+.fert-start label { flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: .85rem; }
+.fert-start select { font: inherit; min-height: 44px; }
+.fert-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fert-actions .btn[hidden] { display: none; }

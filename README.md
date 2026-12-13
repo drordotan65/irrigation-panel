@@ -12,7 +12,8 @@
 | מפסק | `<device>/sensors/switchN` | `1` / `0` |
 | זרימה | `<device>/sensors/flow/tapN` | ליטרים של השקיה אחת |
 | הודעה | `<device>/alert/` | טקסט |
-| פקודה | `<device>/command/` | `restart`, `sendip`, `getpublicip`, `disalltaps`, `enalltaps`, `taplimits`, `notaplimits`, `dismail`, `dishal`, `disaddon`, `portforward` |
+| פקודה | `<device>/command/` | `restart`, `sendip`, `getpublicip`, `disalltaps`, `enalltaps`, `taplimits`, `notaplimits`, `dismail`, `dishal`, `disaddon`, `portforward`, ודישון: `fert:<0-9>`, `fertpause`, `fertresume`, `fertstop`, `fertreset` (התשובה ב־`alert/`) |
+| מצב דישון | `<device>/fert/status` | JSON עם retain: `on`, `run`, `done`, `state`, `name`, `report`, `group`, `paused`, `manual`, `tank`, `tankMax`. לשונית הדישון מופיעה רק כשהבקר מדווח עליו. |
 | תוכנית בדקות | `<device>/programs/day` | `d1s5:00t2:20t3:5E` (מחליפה את היום) |
 | תוכנית בליטרים | `<device>/programs/liters` | `d1s5:00t2:40E` (מתווספת ליום) |
 | תוכנית לברז | `<device>/programs/tap` | `d1t2s05:00e05:30E` (עד 3 טווחים) |
