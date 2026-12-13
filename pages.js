@@ -1,0 +1,712 @@
+'use strict';
+
+/*
+ * Extra pages: sensors, water, programs, system.
+ * Topics as the firmware uses them (src/Mqtt/Mqtt.cpp):
+ *   <device>/sensors/moistureN     raw reading (the IoT MQTT Panel gauge used 700..2300)
+ *   <device>/sensors/switchN       1 | 0
+ *   <device>/sensors/flow/tapN     liters delivered in one watering
+ *   <device>/alert/                text message
+ *   <device>/command/              restart, sendip, getpublicip, disalltaps, enalltaps,
+ *                                  taplimits, notaplimits, dismail, dishal, disaddon, portforward
+ *   <device>/programs/day          d<day>s<h>:<mm>t<tap>:<minutes>...E   replaces that day
+ *   <device>/programs/liters       d<day>s<h>:<mm>t<tap>:<liters>...E    adds to that day
+ *   <device>/programs/tap          d<day>t<tap>s<hh>:<mm>e<hh>:<mm>...E  up to 3 ranges
+ * The controller publishes without retain. The app keeps its own copy of what it
+ * receives, and when the broker runs the history recorder (broker/recorder) it
+ * also gets the retained summary history/<device> on connect, which covers the
+ * time the app was closed. Both are merged.
+ *
+ * Loaded before app.js; uses its globals ($, settings, client, toast, tapName,
+ * isConnected) only from inside functions.
+ */
+
+const DATA_KEY = 'irrigation-panel.data.v1';
+const LIMITS = { moisture: 300, flow: 500, alerts: 200 };
+const MOIST_MIN = 700;
+const MOIST_MAX = 2300;
+const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת']; // firmware day 1 = Sunday
+const DAYS_SHORT = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
+const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', system: 'מערכת' };
+const PROGRAM_MAX_TAP = 9; // the firmware's program parsers accept taps 1..9
+const LATEST_END = 23 * 60; // programs/day must end by 23:00
+
+const COMMANDS = [
+  { payload: 'sendip', label: 'שלח כתובת IP מקומית', desc: 'התשובה תופיע בהודעות למטה.' },
+  { payload: 'getpublicip', label: 'שלח כתובת IP חיצונית', desc: 'התשובה תופיע בהודעות למטה.' },
+  { payload: 'disalltaps', label: 'השהה את כל הברזים', desc: 'התוכניות לא יפעילו ברזים עד שתאפשר אותם שוב.', confirm: 'להשהות את כל הברזים? התוכניות לא יפעלו.' },
+  { payload: 'enalltaps', label: 'אפשר את כל הברזים', desc: 'התוכניות חוזרות לפעול.' },
+  { payload: 'taplimits', label: 'פתיחת ברזים יחידנית', desc: 'ברז אחד פתוח בכל פעם.' },
+  { payload: 'notaplimits', label: 'פתיחת ברזים מרובה', desc: 'כמה ברזים יכולים להיות פתוחים יחד.' },
+  { payload: 'restart', label: 'הפעלה מחדש של הבקר', desc: 'הבקר יתנתק לזמן קצר ויתחבר שוב.', confirm: 'להפעיל מחדש את הבקר?', danger: true },
+];
+
+const ADVANCED_COMMANDS = [
+  { payload: 'dismail', label: 'כבה שליחת דואר', desc: 'הפעלה מחדש רק מדף ההגדרות של הבקר.', confirm: 'לכבות את שליחת הדואר מהבקר?' },
+  { payload: 'dishal', label: 'כבה מד זרימה', desc: 'הפעלה מחדש רק מדף ההגדרות של הבקר.', confirm: 'לכבות את מד הזרימה? לא יהיו נתוני ליטרים.' },
+  { payload: 'disaddon', label: 'כבה מפסקים ולחות', desc: 'הפעלה מחדש רק מדף ההגדרות של הבקר.', confirm: 'לכבות את תוספי המפסקים והלחות?' },
+  { payload: 'portforward', label: 'הפניית פורט בנתב הביתי', desc: 'פותח בנתב (UPnP) גישה מהאינטרנט לדף הבקר. השתמש רק אם אתה צריך גישה ישירה לדף.', confirm: 'לפתוח בנתב גישה מהאינטרנט לדף הבקר?', danger: true },
+];
+
+const Pages = (() => {
+  let data = emptyData();
+  let saveTimer = null;
+  let unread = 0;
+  let current = 'valves';
+
+  // ---------- storage ----------
+
+  function emptyData() {
+    return { moisture: {}, switches: {}, flow: [], alerts: [] };
+  }
+
+  function readAll() {
+    try { return JSON.parse(localStorage.getItem(DATA_KEY) || '{}'); } catch { return {}; }
+  }
+
+  function load() {
+    data = { ...emptyData(), ...(readAll()[settings.device] || {}) };
+  }
+
+  function save() {
+    clearTimeout(saveTimer);
+    const device = settings.device;
+    const snapshot = data;
+    saveTimer = setTimeout(() => {
+      const all = readAll();
+      all[device] = snapshot;
+      try { localStorage.setItem(DATA_KEY, JSON.stringify(all)); } catch { /* storage full */ }
+    }, 400);
+  }
+
+  const trim = (arr, max) => { if (arr.length > max) arr.splice(0, arr.length - max); };
+
+  // ---------- incoming messages ----------
+
+  function onMessage(topic, text) {
+    if (topic === historyTopic(settings.device)) return onHistory(text);
+    const prefix = settings.device + '/';
+    if (!topic.startsWith(prefix)) return;
+    const rest = topic.slice(prefix.length);
+    const now = Date.now();
+    let m;
+
+    if ((m = rest.match(/^sensors\/moisture(\d+)$/))) {
+      const v = Number(text.trim());
+      if (!Number.isFinite(v)) return;
+      const list = (data.moisture[m[1]] ||= []);
+      list.push([now, v]);
+      trim(list, LIMITS.moisture);
+      save();
+      if (current === 'sensors') renderSensors();
+    } else if ((m = rest.match(/^sensors\/switch(\d+)$/))) {
+      data.switches[m[1]] = [now, text.trim()];
+      save();
+      if (current === 'sensors') renderSensors();
+    } else if ((m = rest.match(/^sensors\/flow\/tap(\d+)$/))) {
+      const v = Number(text.trim());
+      if (!Number.isFinite(v)) return;
+      data.flow.push([now, Number(m[1]), v]);
+      trim(data.flow, LIMITS.flow);
+      save();
+      if (current === 'water') renderWater();
+    } else if (/^alert(\/|$)/.test(rest)) {
+      const msg = text.trim();
+      if (!msg) return;
+      data.alerts.push([now, msg]);
+      trim(data.alerts, LIMITS.alerts);
+      save();
+      if (current === 'system') renderAlerts();
+      else { unread++; renderBadge(); toast('הודעה מהבקר: ' + msg); }
+    }
+  }
+
+  function subscriptions(device) {
+    return [`${device}/sensors/#`, `${device}/alert/#`];
+  }
+
+  // Separate, because a broker without the recorder may refuse it.
+  const historyTopic = device => `history/${device}`;
+
+  // ---------- server history ----------
+
+  // Server data is the base; keep local items the server has not seen yet
+  // (received after its summary was made, or while the recorder was down).
+  // The same reading arrives at both with slightly different times: SAME_MS.
+  const SAME_MS = 2 * 60 * 1000;
+
+  function mergeList(server, local, same) {
+    const out = server.slice();
+    for (const item of local) {
+      if (!server.some(x => same(x, item))) out.push(item);
+    }
+    return out.sort((a, b) => a[0] - b[0]);
+  }
+
+  function onHistory(text) {
+    let h;
+    try { h = JSON.parse(text); } catch { return; }
+    if (!h || h.v !== 1) return;
+    const near = (a, b) => Math.abs(a[0] - b[0]) < SAME_MS;
+
+    for (const [id, pts] of Object.entries(h.moisture || {})) {
+      const local = data.moisture[id] || [];
+      const last = pts.length ? pts[pts.length - 1][0] : 0;
+      // the server averages old points; only local points newer than its last one add anything
+      const list = pts.concat(local.filter(p => p[0] > last + SAME_MS));
+      trim(list, LIMITS.moisture);
+      data.moisture[id] = list;
+    }
+    for (const [id, sw] of Object.entries(h.switches || {})) {
+      const mine = data.switches[id];
+      if (!mine || sw[0] > mine[0]) data.switches[id] = sw;
+    }
+    data.flow = mergeList(h.flow || [], data.flow, (a, b) => near(a, b) && a[1] === b[1] && a[2] === b[2]);
+    trim(data.flow, LIMITS.flow);
+    const cleared = data.alertsClearedAt || 0;
+    data.alerts = mergeList((h.alerts || []).filter(a => a[0] > cleared), data.alerts,
+      (a, b) => near(a, b) && a[1] === b[1]);
+    trim(data.alerts, LIMITS.alerts);
+    data.serverHistory = h.ts;
+    save();
+    if (current === 'sensors') renderSensors();
+    if (current === 'water') renderWater();
+    if (current === 'system') renderAlerts();
+  }
+
+  // ---------- formatting ----------
+
+  const pad2 = n => String(n).padStart(2, '0');
+  const hm = mins => `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+
+  function dayKey(ts) {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+
+  function fmtTime(ts) {
+    const d = new Date(ts);
+    const t = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return dayKey(ts) === dayKey(Date.now()) ? t : `${d.getDate()}/${d.getMonth() + 1} ${t}`;
+  }
+
+  function ago(ts) {
+    const s = Math.round((Date.now() - ts) / 1000);
+    if (s < 60) return 'עכשיו';
+    if (s < 3600) return `לפני ${Math.floor(s / 60)} דק׳`;
+    if (s < 86400) return `לפני ${Math.floor(s / 3600)} שע׳`;
+    return fmtTime(ts);
+  }
+
+  const fmtNum = v => Math.round(v).toLocaleString('he-IL');
+
+  // ---------- DOM helpers ----------
+
+  function h(tag, attrs = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === false || v == null) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of children.flat()) if (c != null) el.append(c);
+    return el;
+  }
+
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  function s(tag, attrs = {}) {
+    const el = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  }
+
+  // ---------- charts ----------
+
+  function showTip(evt, text) {
+    const tip = $('#chartTip');
+    tip.textContent = text;
+    tip.hidden = false;
+    const w = tip.offsetWidth;
+    const x = Math.min(window.innerWidth - w - 8, Math.max(8, evt.clientX - w / 2));
+    tip.style.left = x + 'px';
+    tip.style.top = Math.max(8, evt.clientY - tip.offsetHeight - 14) + 'px';
+  }
+  const hideTip = () => { $('#chartTip').hidden = true; };
+
+  // Line over time. points: [[ts, value], ...] oldest first.
+  function lineChart(points, label) {
+    const W = 320, H = 110, L = 38, R = 10, T = 10, B = 20;
+    const svgEl = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': label });
+    const vals = points.map(p => p[1]);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 20) { lo -= 10; hi += 10; }
+    const x0 = points[0][0], x1 = points[points.length - 1][0];
+    const X = t => L + ((t - x0) / (x1 - x0 || 1)) * (W - L - R);
+    const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+
+    for (const v of [lo, (lo + hi) / 2, hi]) {
+      svgEl.append(s('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: 'grid' }));
+      const t = s('text', { x: L - 6, y: Y(v) + 4, class: 'axis', 'text-anchor': 'end' });
+      t.textContent = fmtNum(v);
+      svgEl.append(t);
+    }
+    const tStart = s('text', { x: L, y: H - 4, class: 'axis', 'text-anchor': 'start' });
+    tStart.textContent = fmtTime(x0);
+    const tEnd = s('text', { x: W - R, y: H - 4, class: 'axis', 'text-anchor': 'end' });
+    tEnd.textContent = fmtTime(x1);
+    svgEl.append(tStart, tEnd);
+
+    const d = points.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join('');
+    svgEl.append(s('path', { d, class: 'line' }));
+    const last = points[points.length - 1];
+    svgEl.append(s('circle', { cx: X(last[0]), cy: Y(last[1]), r: 4, class: 'dot' }));
+
+    // hover: crosshair + nearest point
+    const cross = s('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' });
+    const hot = s('circle', { r: 5, class: 'dot hot', visibility: 'hidden' });
+    const hit = s('rect', { x: L, y: 0, width: W - L - R, height: H, fill: 'transparent' });
+    svgEl.append(cross, hot, hit);
+    hit.addEventListener('pointermove', e => {
+      const box = svgEl.getBoundingClientRect();
+      const px = ((e.clientX - box.left) / box.width) * W;
+      let best = points[0];
+      for (const p of points) if (Math.abs(X(p[0]) - px) < Math.abs(X(best[0]) - px)) best = p;
+      cross.setAttribute('x1', X(best[0])); cross.setAttribute('x2', X(best[0]));
+      hot.setAttribute('cx', X(best[0])); hot.setAttribute('cy', Y(best[1]));
+      cross.setAttribute('visibility', 'visible'); hot.setAttribute('visibility', 'visible');
+      showTip(e, `${fmtTime(best[0])} · ${fmtNum(best[1])}`);
+    });
+    hit.addEventListener('pointerleave', () => {
+      cross.setAttribute('visibility', 'hidden'); hot.setAttribute('visibility', 'hidden'); hideTip();
+    });
+    return svgEl;
+  }
+
+  function barPath(x, y, w, hgt, r) {
+    r = Math.min(r, w / 2, hgt);
+    return `M${x},${y + hgt}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hgt}Z`;
+  }
+
+  // bars: [{ label, value, tip, highlight }]
+  function barChart(bars, label) {
+    const W = 320, H = 150, L = 8, R = 8, T = 22, B = 22;
+    const svgEl = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': label });
+    const max = Math.max(1, ...bars.map(b => b.value));
+    const slot = (W - L - R) / bars.length;
+    const bw = Math.min(28, slot - 10);
+    const base = H - B;
+    svgEl.append(s('line', { x1: L, x2: W - R, y1: base, y2: base, class: 'baseline' }));
+    bars.forEach((b, i) => {
+      const cx = L + slot * i + slot / 2;
+      const hgt = (b.value / max) * (base - T);
+      if (hgt > 0) svgEl.append(s('path', { d: barPath(cx - bw / 2, base - hgt, bw, hgt, 4), class: 'bar' + (b.highlight ? ' hi' : '') }));
+      const t = s('text', { x: cx, y: H - 6, class: 'axis', 'text-anchor': 'middle' });
+      t.textContent = b.label;
+      svgEl.append(t);
+      if (b.highlight && b.value > 0) {
+        const v = s('text', { x: cx, y: base - hgt - 6, class: 'value', 'text-anchor': 'middle' });
+        v.textContent = fmtNum(b.value);
+        svgEl.append(v);
+      }
+      const hit = s('rect', { x: cx - slot / 2, y: 0, width: slot, height: H, fill: 'transparent' });
+      hit.addEventListener('pointermove', e => showTip(e, b.tip));
+      hit.addEventListener('pointerleave', hideTip);
+      svgEl.append(hit);
+    });
+    return svgEl;
+  }
+
+  // ---------- sensors page ----------
+
+  function renderSensors() {
+    const list = $('#moistList');
+    list.innerHTML = '';
+    const ids = Object.keys(data.moisture).sort((a, b) => a - b);
+    $('#moistEmpty').hidden = ids.length > 0;
+    const since = Date.now() - 48 * 3600 * 1000;
+    for (const id of ids) {
+      const pts = data.moisture[id];
+      const [ts, v] = pts[pts.length - 1];
+      const pos = Math.min(100, Math.max(0, ((v - MOIST_MIN) / (MOIST_MAX - MOIST_MIN)) * 100));
+      const recent = pts.filter(p => p[0] >= since);
+      list.append(h('article', { class: 'card sensor' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: `חיישן לחות ${id}` }),
+          h('span', { class: 'muted small', text: ago(ts) })),
+        h('div', { class: 'big', text: fmtNum(v) }),
+        h('div', { class: 'meter', title: `${MOIST_MIN}–${MOIST_MAX}` },
+          h('span', { style: `inset-inline-start: ${pos}%` })),
+        h('div', { class: 'meter-scale', 'aria-hidden': 'true' },
+          h('span', { text: String(MOIST_MIN) }), h('span', { text: String(MOIST_MAX) })),
+        recent.length >= 2 ? lineChart(recent, `חיישן ${id}, 48 שעות אחרונות`) : h('p', { class: 'muted small', text: 'הגרף יופיע אחרי כמה קריאות.' })));
+    }
+
+    const sw = $('#switchList');
+    sw.innerHTML = '';
+    const sids = Object.keys(data.switches).sort((a, b) => a - b);
+    $('#switchEmpty').hidden = sids.length > 0;
+    for (const id of sids) {
+      const [ts, v] = data.switches[id];
+      const on = v === '1';
+      sw.append(h('article', { class: 'card switch', 'data-on': on ? '1' : '0' },
+        h('span', { class: 'lamp', 'aria-hidden': 'true' }),
+        h('div', {},
+          h('h3', { text: `מפסק ${id}` }),
+          h('div', { class: 'muted small', text: `${on ? 'מופעל (1)' : 'כבוי (0)'} · ${ago(ts)}` }))));
+    }
+  }
+
+  // ---------- water page ----------
+
+  function renderWater() {
+    const now = Date.now();
+    const today = dayKey(now);
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() - i);
+      days.push({ key: dayKey(d.getTime()), date: d, total: 0 });
+    }
+    const byKey = Object.fromEntries(days.map(d => [d.key, d]));
+    const perTap = {};
+    for (const [ts, tap, liters] of data.flow) {
+      const k = dayKey(ts);
+      const t = (perTap[tap] ||= { today: 0, week: 0, last: null });
+      if (byKey[k]) { byKey[k].total += liters; t.week += liters; }
+      if (k === today) t.today += liters;
+      if (!t.last || ts > t.last[0]) t.last = [ts, liters];
+    }
+
+    const todayTotal = byKey[today].total;
+    const weekTotal = days.reduce((a, d) => a + d.total, 0);
+    $('#waterToday').textContent = fmtNum(todayTotal);
+    $('#waterWeek').textContent = fmtNum(weekTotal);
+    $('#waterEmpty').hidden = data.flow.length > 0;
+
+    const chartHost = $('#waterChart');
+    chartHost.innerHTML = '';
+    chartHost.append(barChart(days.map(d => ({
+      label: d.key === today ? 'היום' : DAYS_SHORT[d.date.getDay()],
+      value: d.total,
+      tip: `יום ${DAYS[d.date.getDay()]} ${d.date.getDate()}/${d.date.getMonth() + 1}: ${fmtNum(d.total)} ליטר`,
+      highlight: d.key === today,
+    })), 'ליטרים ביום, 7 ימים אחרונים'));
+
+    const body = $('#waterTable tbody');
+    body.innerHTML = '';
+    const taps = Object.keys(perTap).map(Number).sort((a, b) => a - b);
+    for (const n of taps) {
+      const t = perTap[n];
+      body.append(h('tr', {},
+        h('th', { scope: 'row', text: tapName(n) }),
+        h('td', { text: fmtNum(t.today) }),
+        h('td', { text: fmtNum(t.week) }),
+        h('td', { text: t.last ? `${fmtNum(t.last[1])} · ${fmtTime(t.last[0])}` : '–' })));
+    }
+    $('#waterTableCard').hidden = taps.length === 0;
+
+    const recent = $('#waterRecent');
+    recent.innerHTML = '';
+    for (const [ts, tap, liters] of data.flow.slice(-15).reverse()) {
+      recent.append(h('li', {},
+        h('span', { text: tapName(tap) }),
+        h('span', { class: 'num', text: `${fmtNum(liters)} ליטר` }),
+        h('span', { class: 'muted small', text: fmtTime(ts) })));
+    }
+    $('#waterRecentCard').hidden = data.flow.length === 0;
+  }
+
+  // ---------- programs page ----------
+
+  function daySelect() {
+    const today = new Date().getDay() + 1;
+    return h('label', {}, 'יום',
+      h('select', { name: 'day' }, DAYS.map((d, i) =>
+        h('option', { value: String(i + 1), selected: i + 1 === today, text: d }))));
+  }
+
+  function tapRows(count, max, unit) {
+    return h('div', { class: 'tap-rows' }, Array.from({ length: count }, (_, i) =>
+      h('label', { class: 'tap-row' },
+        h('span', { text: tapName(i + 1) }),
+        h('input', { type: 'number', name: `t${i + 1}`, min: '0', max: String(max), inputmode: 'numeric', placeholder: '0' }),
+        h('span', { class: 'muted small', text: unit }))));
+  }
+
+  function readTaps(form, count, max, unitName) {
+    const items = [];
+    for (let n = 1; n <= count; n++) {
+      const raw = form[`t${n}`].value.trim();
+      if (raw === '' || raw === '0') continue;
+      const v = Number(raw);
+      if (!Number.isInteger(v) || v < 1 || v > max) return { error: `${tapName(n)}: ${unitName} בין 1 ל־${max}` };
+      items.push({ tap: n, v });
+    }
+    if (!items.length) return { error: `הזן ${unitName} לפחות לברז אחד` };
+    return { items };
+  }
+
+  function parseTime(value) {
+    if (!/^\d{1,2}:\d{2}$/.test(value || '')) return null;
+    const [hh, mm] = value.split(':').map(Number);
+    return hh * 60 + mm;
+  }
+
+  function programCard({ title, desc, warn, topicSuffix, fields, compute }) {
+    const preview = h('pre', { class: 'payload', dir: 'ltr' });
+    const summaryEl = h('ul', { class: 'plan' });
+    const error = h('p', { class: 'form-error', hidden: true });
+    const send = h('button', { class: 'btn primary', type: 'submit', text: 'שלח לבקר' });
+    const form = h('form', { class: 'program-form', novalidate: true },
+      h('p', { class: 'muted', text: desc }),
+      warn ? h('p', { class: 'warn-text', text: warn }) : null,
+      fields,
+      summaryEl, error,
+      h('details', { class: 'raw' }, h('summary', { text: 'הפקודה שתישלח' }), preview),
+      send);
+
+    function update() {
+      const r = compute(form);
+      error.hidden = !r.error;
+      error.textContent = r.error || '';
+      summaryEl.innerHTML = '';
+      (r.lines || []).forEach(l => summaryEl.append(h('li', { text: l })));
+      preview.textContent = r.payload || '';
+      send.disabled = !!r.error || !isConnected();
+      return r;
+    }
+    form.addEventListener('input', update);
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      const r = update();
+      if (r.error) return;
+      const day = DAYS[Number(form.day.value) - 1];
+      if (!confirm(`לשלוח לבקר: ${title}, יום ${day}?\n\n${(r.lines || []).join('\n')}`)) return;
+      publish(`programs/${topicSuffix}`, r.payload, () =>
+        toast('התוכנית נשלחה. הבקר לא מחזיר אישור; אפשר לבדוק בדף התוכניות של הבקר.'));
+    });
+    const card = h('details', { class: 'card program' }, h('summary', { text: title }), form);
+    card._update = update;
+    return card;
+  }
+
+  function buildPrograms() {
+    const host = $('#programs');
+    host.innerHTML = '';
+    const count = Math.min(settings.taps, PROGRAM_MAX_TAP);
+
+    host.append(programCard({
+      title: 'תוכנית יומית בדקות',
+      desc: 'הברזים נפתחים בזה אחר זה, עם דקה הפסקה ביניהם, החל משעת ההתחלה.',
+      warn: 'מחליפה את כל התוכנית הקיימת של היום שנבחר.',
+      topicSuffix: 'day',
+      fields: [daySelect(), h('label', {}, 'שעת התחלה', h('input', { type: 'time', name: 'start', value: '05:00' })), tapRows(count, 90, 'דק׳')],
+      compute(f) {
+        const start = parseTime(f.start.value);
+        if (start == null) return { error: 'בחר שעת התחלה' };
+        const r = readTaps(f, count, 90, 'דקות');
+        if (r.error) return r;
+        const sum = r.items.reduce((a, x) => a + x.v, 0);
+        if (start + sum > LATEST_END) return { error: 'התוכנית מסתיימת אחרי 23:00, והבקר ידחה אותה. הקדם את שעת ההתחלה או קצר זמנים.' };
+        let t = start;
+        const lines = r.items.map(x => { const a = t, b = t + x.v; t = b + 1; return `${tapName(x.tap)}: ${hm(a)}–${hm(b)}`; });
+        const payload = `d${f.day.value}s${Math.floor(start / 60)}:${pad2(start % 60)}` + r.items.map(x => `t${x.tap}:${x.v}`).join('') + 'E';
+        return { payload, lines };
+      },
+    }));
+
+    host.append(programCard({
+      title: 'תוכנית יומית בליטרים',
+      desc: 'כל ברז פתוח עד שעברה דרכו כמות המים שנקבעה. דורש מד זרימה.',
+      warn: 'מתווספת לתוכניות הליטרים הקיימות של היום, לא מחליפה אותן.',
+      topicSuffix: 'liters',
+      fields: [daySelect(), h('label', {}, 'שעת התחלה', h('input', { type: 'time', name: 'start', value: '05:00' })), tapRows(count, 99, 'ליטר')],
+      compute(f) {
+        const start = parseTime(f.start.value);
+        if (start == null) return { error: 'בחר שעת התחלה' };
+        const r = readTaps(f, count, 99, 'ליטרים');
+        if (r.error) return r;
+        const lines = [`התחלה ב־${hm(start)}`, ...r.items.map(x => `${tapName(x.tap)}: ${x.v} ליטר`)];
+        const payload = `d${f.day.value}s${Math.floor(start / 60)}:${pad2(start % 60)}` + r.items.map(x => `t${x.tap}:${x.v}`).join('') + 'E';
+        return { payload, lines };
+      },
+    }));
+
+    const rangeRow = i => h('div', { class: 'range-row' },
+      h('span', { class: 'muted small', text: `טווח ${i}` }),
+      h('label', {}, 'מ־', h('input', { type: 'time', name: `s${i}` })),
+      h('label', {}, 'עד', h('input', { type: 'time', name: `e${i}` })));
+
+    host.append(programCard({
+      title: 'תוכנית לברז לפי שעות',
+      desc: 'ברז אחד, עד שלושה טווחי זמן ביום.',
+      topicSuffix: 'tap',
+      fields: [
+        daySelect(),
+        h('label', {}, 'ברז', h('select', { name: 'tap' }, Array.from({ length: count }, (_, i) =>
+          h('option', { value: String(i + 1), text: tapName(i + 1) })))),
+        rangeRow(1), rangeRow(2), rangeRow(3),
+      ],
+      compute(f) {
+        const ranges = [];
+        for (let i = 1; i <= 3; i++) {
+          const a = f[`s${i}`].value, b = f[`e${i}`].value;
+          if (!a && !b) continue;
+          const sa = parseTime(a), sb = parseTime(b);
+          if (sa == null || sb == null) return { error: `טווח ${i}: מלא גם שעת התחלה וגם שעת סיום` };
+          if (sb <= sa) return { error: `טווח ${i}: שעת הסיום חייבת להיות אחרי ההתחלה` };
+          ranges.push([sa, sb]);
+        }
+        if (!ranges.length) return { error: 'הזן לפחות טווח זמן אחד' };
+        ranges.sort((x, y) => x[0] - y[0]);
+        for (let i = 1; i < ranges.length; i++) {
+          if (ranges[i][0] < ranges[i - 1][1]) return { error: 'יש טווחים חופפים' };
+        }
+        const tap = Number(f.tap.value);
+        const lines = ranges.map(([a, b]) => `${tapName(tap)}: ${hm(a)}–${hm(b)}`);
+        const payload = `d${f.day.value}t${tap}` + ranges.map(([a, b]) => `s${hm(a)}e${hm(b)}`).join('') + 'E';
+        return { payload, lines };
+      },
+    }));
+
+    if (settings.taps > PROGRAM_MAX_TAP) {
+      host.append(h('p', { class: 'muted small', text: `הבקר מקבל תוכניות מרחוק רק לברזים 1–${PROGRAM_MAX_TAP}.` }));
+    }
+    refreshPrograms();
+  }
+
+  function refreshPrograms() {
+    document.querySelectorAll('#programs .program').forEach(c => c._update && c._update());
+  }
+
+  // ---------- system page ----------
+
+  function commandButton(c) {
+    return h('div', { class: 'cmd' },
+      h('div', {}, h('div', { class: 'cmd-label', text: c.label }), h('div', { class: 'muted small', text: c.desc })),
+      h('button', {
+        class: 'btn ' + (c.danger ? 'danger-outline' : ''), type: 'button', text: 'שלח',
+        onclick: () => {
+          if (c.confirm && !confirm(c.confirm)) return;
+          publish('command/', c.payload, () => toast(`נשלח: ${c.label}`));
+        },
+      }));
+  }
+
+  function buildSystem() {
+    const main = $('#commands');
+    main.innerHTML = '';
+    COMMANDS.forEach(c => main.append(commandButton(c)));
+    const adv = $('#advCommands');
+    adv.innerHTML = '';
+    ADVANCED_COMMANDS.forEach(c => adv.append(commandButton(c)));
+  }
+
+  function renderAlerts() {
+    unread = 0;
+    renderBadge();
+    const list = $('#alertList');
+    list.innerHTML = '';
+    for (const [ts, msg] of data.alerts.slice().reverse()) {
+      list.append(h('li', {}, h('span', { class: 'muted small', text: fmtTime(ts) }), h('span', { class: 'msg', text: msg })));
+    }
+    $('#alertEmpty').hidden = data.alerts.length > 0;
+    $('#clearAlerts').hidden = data.alerts.length === 0;
+  }
+
+  function renderBadge() {
+    const b = $('#alertBadge');
+    b.hidden = unread === 0;
+    b.textContent = unread > 9 ? '9+' : String(unread);
+  }
+
+  function renderConn() {
+    const online = isConnected();
+    document.querySelectorAll('#commands button, #advCommands button').forEach(b => { b.disabled = !online; });
+    refreshPrograms();
+  }
+
+  // ---------- publish ----------
+
+  function publish(suffix, payload, done) {
+    if (!client || !isConnected()) { toast('אין חיבור לברוקר', true); return; }
+    client.publish(`${settings.device}/${suffix}`, payload, { qos: 1, retain: false }, err => {
+      if (err) toast('השליחה נכשלה: ' + (err.message || err), true);
+      else done && done();
+    });
+  }
+
+  // ---------- navigation ----------
+
+  function go(page) {
+    if (!PAGE_TITLES[page]) page = 'valves';
+    current = page;
+    document.querySelectorAll('.page').forEach(p => { p.hidden = p.dataset.page !== page; });
+    document.querySelectorAll('.tabbar button').forEach(b => {
+      if (b.dataset.page === page) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    $('#pageTitle').textContent = PAGE_TITLES[page];
+    hideTip();
+    if (page === 'sensors') renderSensors();
+    if (page === 'water') renderWater();
+    if (page === 'system') renderAlerts();
+    window.scrollTo(0, 0);
+  }
+
+  function init() {
+    document.querySelectorAll('.tabbar button').forEach(b =>
+      b.addEventListener('click', () => { location.hash = b.dataset.page === 'valves' ? '' : b.dataset.page; go(b.dataset.page); }));
+    window.addEventListener('hashchange', () => go(location.hash.slice(1)));
+    $('#clearAlerts').addEventListener('click', () => {
+      if (!confirm('למחוק את כל ההודעות מהמכשיר הזה?')) return;
+      data.alerts = [];
+      data.alertsClearedAt = Date.now(); // so the server's copy doesn't bring them back
+      save();
+      renderAlerts();
+    });
+    // refresh "x minutes ago" labels
+    setInterval(() => { if (current === 'sensors') renderSensors(); }, 60000);
+  }
+
+  // Called by app.js whenever the device or connection settings change.
+  function onStart() {
+    unread = 0;
+    load();
+    if (settings.demo && !data.flow.length && !Object.keys(data.moisture).length) seedDemo();
+    buildPrograms();
+    buildSystem();
+    renderBadge();
+    go(location.hash.slice(1));
+  }
+
+  // A week of made-up history so the demo pages are not empty.
+  function seedDemo() {
+    const now = Date.now();
+    for (let d = 6; d >= 0; d--) {
+      for (let tap = 1; tap <= Math.min(settings.taps, 4); tap++) {
+        if (Math.random() < 0.25) continue;
+        const ts = now - d * 86400000 - (3 + tap) * 3600000;
+        if (ts < now) data.flow.push([ts, tap, Math.round(20 + Math.random() * 60)]);
+      }
+    }
+    data.flow.sort((a, b) => a[0] - b[0]);
+    for (let id = 1; id <= 3; id++) {
+      let v = 1200 + id * 250;
+      const list = (data.moisture[id] = []);
+      for (let t = now - 36 * 3600000; t < now; t += 1800000) {
+        v = Math.min(MOIST_MAX, Math.max(MOIST_MIN, v + (Math.random() - 0.45) * 40));
+        list.push([t, Math.round(v)]);
+      }
+    }
+    data.switches['1'] = [now - 3600000, '1'];
+    data.switches['2'] = [now - 7200000, '0'];
+    data.alerts.push([now - 5400000, 'הודעת הדגמה מהבקר']);
+    save();
+  }
+
+  return { init, onStart, onMessage, subscriptions, historyTopic, renderConn };
+})();

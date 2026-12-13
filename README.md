@@ -1,0 +1,43 @@
+# לוח ברזים: אפליקציית ווב למחשב ההשקיה
+
+אפליקציית ווב (PWA) לשליטה במחשב ההשקיה דרך MQTT over WebSockets.
+יש בה חמישה דפים: ברזים, חיישנים (לחות ומפסקים), מים (ליטרים לפי יום ולפי ברז), תוכניות, ומערכת (פקודות והודעות).
+היא מדברת עם הבקר באותם Topics ש־`src/Mqtt/Mqtt.cpp` משתמש בהם:
+
+| כיוון | Topic | Payload |
+|---|---|---|
+| פקודה | `<device>/valves/set/tapNN` (שתי ספרות) | `ON` / `OFF` / `1`–`30` דקות |
+| סטטוס | `<device>/valves/status/tapN` | `ON` / `OFF` |
+| לחות | `<device>/sensors/moistureN` | ערך גולמי (בערך 700–2300) |
+| מפסק | `<device>/sensors/switchN` | `1` / `0` |
+| זרימה | `<device>/sensors/flow/tapN` | ליטרים של השקיה אחת |
+| הודעה | `<device>/alert/` | טקסט |
+| פקודה | `<device>/command/` | `restart`, `sendip`, `getpublicip`, `disalltaps`, `enalltaps`, `taplimits`, `notaplimits`, `dismail`, `dishal`, `disaddon`, `portforward` |
+| תוכנית בדקות | `<device>/programs/day` | `d1s5:00t2:20t3:5E` (מחליפה את היום) |
+| תוכנית בליטרים | `<device>/programs/liters` | `d1s5:00t2:40E` (מתווספת ליום) |
+| תוכנית לברז | `<device>/programs/tap` | `d1t2s05:00e05:30E` (עד 3 טווחים) |
+
+יום 1 הוא ראשון. התוכניות מקבלות רק ברזים 1–9.
+
+הבקר שולח בלי retain. שירות ה־recorder בשרת (`broker/recorder`) שומר חיישנים, זרימה והודעות, ושולח לאפליקציה סיכום ב־`history/<device>` (retained) בכל התחברות. בלי השירות, האפליקציה רואה רק מה שהגיע בזמן שהיא הייתה פתוחה.
+היא שומרת אותם ב־localStorage של המכשיר.
+
+`<device>` הוא `subTopic` של הבקר, כלומר `box_name` ואחריו `clientId`.
+
+## קבצים
+- `index.html`, `style.css`, `app.js`: האפליקציה ודף הברזים.
+- `pages.js`: דפי החיישנים, המים, התוכניות והמערכת.
+- `vendor/mqtt.min.js`: ספריית mqtt.js 5.10.1 (MIT).
+- `manifest.webmanifest`, `sw.js`, `icons/`: התקנה למסך הבית ועבודה בלי רשת.
+
+## הרצה מקומית
+```
+python -m http.server 8765 --directory webapp
+```
+אחר כך לפתוח את http://127.0.0.1:8765. בהגדרות יש מצב הדגמה שעובד בלי ברוקר.
+
+## קישור עם מזהה בקר
+`https://<site>/?device=<subTopic>` ממלא את מזהה הבקר מראש. מתאים להדפסה כ־QR על הבקר.
+
+## עדכון גרסה
+כשמשנים קבצים, מעלים את `VERSION` ב־`sw.js`.

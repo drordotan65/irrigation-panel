@@ -1,0 +1,485 @@
+'use strict';
+
+/*
+ * Irrigation valve panel.
+ *
+ * Talks to the controller exactly like the firmware expects (src/Mqtt/Mqtt.cpp):
+ *   command: <device>/valves/set/tapNN     (two digits)  payload: ON | OFF | 1..30 (minutes)
+ *   status:  <device>/valves/status/tapN   (no padding)  payload: ON | OFF
+ */
+
+const SETTINGS_KEY = 'irrigation-panel.settings.v1';
+const TIMERS_KEY = 'irrigation-panel.timers.v1';
+const MIN_MINUTES = 1;  // firmware accepts 1..30
+const MAX_MINUTES = 30;
+const LAST_MINUTES_KEY = 'irrigation-panel.lastMinutes.v1';
+const PENDING_TIMEOUT_MS = 20000;
+
+const DEFAULTS = {
+  device: '',
+  taps: 8,
+  names: [],
+  url: '',
+  user: '',
+  pass: '',
+  remember: true,
+  demo: false,
+};
+
+// ---------- state ----------
+
+let settings = loadSettings();
+let client = null;          // real mqtt.js client or demo client
+let taps = [];              // [{ n, state: 'unknown'|'on'|'off', pending: null|{want, timer}, until: ms|null }]
+let tickTimer = null;
+
+// ---------- settings ----------
+
+function loadSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    const s = { ...DEFAULTS, ...raw };
+    // allow ?device=... in the link (e.g. from a QR code on the controller)
+    const params = new URLSearchParams(location.search);
+    if (params.get('device')) s.device = params.get('device').trim();
+    return s;
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+function saveSettings(s) {
+  const toStore = { ...s };
+  if (!s.remember) toStore.pass = '';
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(toStore));
+}
+
+function loadTimers() {
+  try { return JSON.parse(localStorage.getItem(TIMERS_KEY) || '{}'); } catch { return {}; }
+}
+
+function saveTimers() {
+  const all = loadTimers();
+  all[settings.device] = Object.fromEntries(taps.filter(t => t.until).map(t => [t.n, t.until]));
+  localStorage.setItem(TIMERS_KEY, JSON.stringify(all));
+}
+
+// ---------- topics ----------
+
+const pad2 = n => String(n).padStart(2, '0');
+const setTopic = n => `${settings.device}/valves/set/tap${pad2(n)}`;
+const statusFilter = () => `${settings.device}/valves/status/+`;
+
+function tapFromStatusTopic(topic) {
+  const prefix = `${settings.device}/valves/status/tap`;
+  if (!topic.startsWith(prefix)) return null;
+  const n = parseInt(topic.slice(prefix.length), 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+// ---------- UI helpers ----------
+
+const $ = sel => document.querySelector(sel);
+
+function toast(msg, isError = false) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.toggle('error', isError);
+  el.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.hidden = true; }, isError ? 6000 : 3000);
+}
+
+function setConn(state, text) {
+  $('#conn').dataset.state = state;
+  $('#connText').textContent = text;
+  renderAll();
+}
+
+function isConnected() {
+  return $('#conn').dataset.state === 'on' || $('#conn').dataset.state === 'demo';
+}
+
+function tapName(n) {
+  const name = (settings.names[n - 1] || '').trim();
+  return name ? `${n}. ${name}` : `ברז ${n}`;
+}
+
+function fmtRemaining(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// ---------- rendering ----------
+
+function buildTaps() {
+  const saved = (loadTimers()[settings.device]) || {};
+  const count = settings.device ? settings.taps : 0;
+  taps = Array.from({ length: count }, (_, i) => ({
+    n: i + 1,
+    state: 'unknown',
+    pending: null,
+    until: saved[i + 1] && saved[i + 1] > Date.now() ? saved[i + 1] : null,
+  }));
+
+  const host = $('#taps');
+  host.innerHTML = '';
+  const tpl = $('#tapTemplate');
+  for (const t of taps) {
+    const el = tpl.content.firstElementChild.cloneNode(true);
+    el.dataset.n = t.n;
+    el.querySelector('.tap-name').textContent = tapName(t.n);
+    el.querySelector('.open-btn').addEventListener('click', () => askOpen(t.n));
+    el.querySelector('.close-btn').addEventListener('click', () => sendCommand(t.n, 'OFF'));
+    host.appendChild(el);
+  }
+  renderAll();
+}
+
+function renderTap(t) {
+  const el = document.querySelector(`.tap[data-n="${t.n}"]`);
+  if (!el) return;
+  el.dataset.state = t.state;
+  el.classList.toggle('pending', !!t.pending);
+
+  let text;
+  if (t.pending) {
+    text = t.pending.want === 'OFF' ? 'שולח סגירה…' : 'שולח פתיחה…';
+  } else if (t.state === 'on') {
+    text = t.until ? `פתוח · נסגר בעוד ${fmtRemaining(t.until - Date.now())}` : 'פתוח';
+  } else if (t.state === 'off') {
+    text = 'סגור';
+  } else {
+    text = 'מצב לא ידוע';
+  }
+  el.querySelector('.tap-state').textContent = text;
+
+  const online = isConnected();
+  el.querySelector('.open-btn').disabled = !online || !!t.pending;
+  el.querySelector('.close-btn').disabled = !online || !!t.pending;
+}
+
+function renderAll() {
+  const configured = !!settings.device || settings.demo;
+  $('#empty').hidden = configured;
+  $('#toolbar').hidden = !configured;
+  $('#statusNote').hidden = !configured || !taps.some(t => t.state === 'unknown');
+  $('#closeAllBtn').disabled = !isConnected();
+  $('#deviceLabel').textContent = settings.demo ? 'מצב הדגמה' : (settings.device || 'לא הוגדר בקר');
+  $('#pages').hidden = !configured;
+  $('#tabbar').hidden = !configured;
+  taps.forEach(renderTap);
+  Pages.renderConn();
+}
+
+// ---------- commands ----------
+
+function sendCommand(n, payload) {
+  if (!client || !isConnected()) {
+    toast('אין חיבור לברוקר', true);
+    return;
+  }
+  const t = taps[n - 1];
+  const want = payload === 'OFF' ? 'OFF' : 'ON';
+  client.publish(setTopic(n), String(payload), { qos: 1 }, err => {
+    if (err) toast(`שליחה לברז ${n} נכשלה: ${err.message || err}`, true);
+  });
+
+  if (t.pending) clearTimeout(t.pending.timer);
+  t.pending = {
+    want,
+    minutes: /^\d+$/.test(String(payload)) ? Number(payload) : 0,
+    timer: setTimeout(() => {
+      t.pending = null;
+      renderTap(t);
+      toast(`הבקר לא אישר את הפקודה לברז ${n}. בדוק שהוא מחובר.`, true);
+    }, PENDING_TIMEOUT_MS),
+  };
+  renderTap(t);
+}
+
+function onStatus(n, payload) {
+  const t = taps[n - 1];
+  if (!t) return;
+  const value = payload.trim().toUpperCase();
+  if (value !== 'ON' && value !== 'OFF') return;
+
+  const wasPending = t.pending;
+  if (wasPending) {
+    clearTimeout(wasPending.timer);
+    t.pending = null;
+  }
+  t.state = value === 'ON' ? 'on' : 'off';
+
+  if (t.state === 'off') {
+    t.until = null;
+  } else if (wasPending && wasPending.want === 'ON') {
+    // we know the duration only when we were the one who opened it
+    t.until = wasPending.minutes ? Date.now() + wasPending.minutes * 60000 : null;
+  }
+  saveTimers();
+  renderAll();
+}
+
+// ---------- open dialog ----------
+
+let openingTap = null;
+
+function setupOpenDialog() {
+  const range = $('#durRange');
+  range.min = String(MIN_MINUTES);
+  range.max = String(MAX_MINUTES);
+  range.addEventListener('input', () => setDuration(range.value));
+  $('#openDialog').addEventListener('close', () => {
+    const v = $('#openDialog').returnValue;
+    const n = openingTap;
+    openingTap = null;
+    if (!n || !v || v === 'cancel') return;
+    if (v !== 'unlimited') localStorage.setItem(LAST_MINUTES_KEY, v);
+    sendCommand(n, v === 'unlimited' ? 'ON' : v);
+  });
+}
+
+function setDuration(value) {
+  const m = Math.min(MAX_MINUTES, Math.max(MIN_MINUTES, parseInt(value, 10) || 10));
+  const range = $('#durRange');
+  range.value = String(m);
+  range.style.setProperty('--fill', `${((m - MIN_MINUTES) / (MAX_MINUTES - MIN_MINUTES)) * 100}%`);
+  $('#durValue').textContent = `${m} דק׳`;
+  $('#durOpen').value = String(m);
+  $('#durOpen').textContent = `פתח ל־${m} דק׳`;
+}
+
+function askOpen(n) {
+  openingTap = n;
+  setDuration(localStorage.getItem(LAST_MINUTES_KEY) || 10);
+  $('#openTitle').textContent = `פתיחת ${tapName(n)}`;
+  $('#openDialog').querySelector('details').open = false;
+  $('#openDialog').returnValue = '';
+  $('#openDialog').showModal();
+}
+
+// ---------- settings dialog ----------
+
+function openSettings() {
+  const f = $('#settingsForm');
+  f.device.value = settings.device;
+  f.taps.value = settings.taps;
+  f.names.value = settings.names.join('\n');
+  f.url.value = settings.url;
+  f.user.value = settings.user;
+  f.pass.value = settings.pass;
+  f.remember.checked = settings.remember;
+  f.demo.checked = settings.demo;
+  syncDemoFields();
+  $('#settingsDialog').returnValue = '';
+  $('#settingsDialog').showModal();
+}
+
+function syncDemoFields() {
+  const f = $('#settingsForm');
+  const demo = f.demo.checked;
+  for (const name of ['device', 'url']) f[name].required = !demo;
+}
+
+function setupSettingsDialog() {
+  $('#settingsForm').demo.addEventListener('change', syncDemoFields);
+  $('#settingsDialog').addEventListener('close', () => {
+    if ($('#settingsDialog').returnValue !== 'save') return;
+    const f = $('#settingsForm');
+    settings = {
+      device: f.device.value.trim().replace(/\/+$/, ''),
+      taps: Math.min(16, Math.max(1, parseInt(f.taps.value, 10) || 8)),
+      names: f.names.value.split('\n').map(s => s.trim()),
+      url: f.url.value.trim(),
+      user: f.user.value.trim(),
+      pass: f.pass.value,
+      remember: f.remember.checked,
+      demo: f.demo.checked,
+    };
+    saveSettings(settings);
+    start();
+  });
+  $('#settingsBtn').addEventListener('click', openSettings);
+  $('#emptySettingsBtn').addEventListener('click', openSettings);
+}
+
+// ---------- connection ----------
+
+function disconnect() {
+  if (client) {
+    try { client.end(true); } catch { /* ignore */ }
+    client = null;
+  }
+}
+
+function start() {
+  disconnect();
+  if (settings.demo && !settings.device) settings.device = 'demo';
+  buildTaps();
+  Pages.onStart();
+
+  if (settings.demo) {
+    client = createDemoClient(settings.taps);
+    client.on('message', handleMessage);
+    setConn('demo', 'הדגמה');
+    return;
+  }
+
+  if (!settings.device || !settings.url) {
+    setConn('off', 'לא מחובר');
+    return;
+  }
+  if (typeof mqtt === 'undefined') {
+    setConn('error', 'שגיאה');
+    toast('ספריית MQTT לא נטענה', true);
+    return;
+  }
+
+  setConn('connecting', 'מתחבר…');
+  const c = mqtt.connect(settings.url, {
+    username: settings.user || undefined,
+    password: settings.pass || undefined,
+    clientId: 'panel-' + Math.random().toString(16).slice(2, 10),
+    protocolVersion: 4,
+    clean: true,
+    keepalive: 30,
+    reconnectPeriod: 4000,
+    connectTimeout: 10000,
+  });
+  client = c;
+
+  // Count attempts that close before the broker ever answers: that means the
+  // address does not accept MQTT over WebSocket at all (wrong URL, or not enabled).
+  let failedAttempts = 0;
+  let everConnected = false;
+
+  c.on('connect', () => {
+    if (client !== c) return;
+    everConnected = true;
+    failedAttempts = 0;
+    setConn('on', 'מחובר');
+    c.subscribe([statusFilter(), ...Pages.subscriptions(settings.device)], { qos: 0 }, err => {
+      if (err) toast('ההרשמה לנושאים נכשלה: ' + err.message, true);
+    });
+    // history from the server's recorder, if it runs; no error if it doesn't
+    c.subscribe(Pages.historyTopic(settings.device), { qos: 1 }, () => {});
+  });
+  c.on('reconnect', () => {
+    // keep the "no connection" message once we know the address is wrong
+    if (client === c && (everConnected || failedAttempts < 2)) setConn('connecting', 'מתחבר…');
+  });
+  c.on('offline', () => client === c && setConn('off', 'לא מחובר'));
+  c.on('close', () => {
+    if (client !== c) return;
+    if ($('#conn').dataset.state === 'on') setConn('off', 'לא מחובר');
+    if (!everConnected && ++failedAttempts === 2) {
+      setConn('error', 'אין חיבור');
+      toast(navigator.onLine === false
+        ? 'אין חיבור לאינטרנט.'
+        : 'לא מצליח להגיע לשרת. בדוק את הכתובת בהגדרות. אם הכתובת חדשה, ייתכן שה־DNS עוד לא התעדכן (עד שעה).', true);
+    }
+  });
+  c.on('error', err => {
+    if (client !== c) return;
+    setConn('error', 'שגיאה');
+    const msg = String(err && err.message || err);
+    if (/auth|not authorized|bad user/i.test(msg)) {
+      toast('הברוקר דחה את שם המשתמש או הסיסמה', true);
+    } else {
+      toast('שגיאת חיבור: ' + msg, true);
+    }
+  });
+  c.on('message', handleMessage);
+}
+
+function handleMessage(topic, message) {
+  const text = message.toString();
+  const n = tapFromStatusTopic(topic);
+  if (n) onStatus(n, text);
+  else Pages.onMessage(topic, text);
+}
+
+// ---------- demo controller (no broker) ----------
+
+function createDemoClient(count) {
+  const listeners = [];
+  const timers = {};
+  const openedAt = {};
+  const d = settings.device;
+  const send = (topic, v) =>
+    setTimeout(() => listeners.forEach(fn => fn(topic, v)), 400 + Math.random() * 500);
+  const emit = (n, v) => {
+    send(`${d}/valves/status/tap${n}`, v);
+    if (v === 'ON') openedAt[n] = Date.now();
+    if (v === 'OFF' && openedAt[n]) {
+      // like the firmware: report the liters of the run when the tap closes
+      const minutes = (Date.now() - openedAt[n]) / 60000;
+      send(`${d}/sensors/flow/tap${n}`, String(Math.max(1, Math.round(minutes * 8 + Math.random() * 3))));
+      delete openedAt[n];
+    }
+  };
+  // pretend the controller reports a known state shortly after connecting
+  setTimeout(() => { for (let n = 1; n <= count; n++) emit(n, 'OFF'); }, 300);
+  // a moisture reading now and then
+  const moist = { 1: 1450, 2: 1700, 3: 1950 };
+  timers.moist = setInterval(() => {
+    const id = 1 + Math.floor(Math.random() * 3);
+    moist[id] = Math.round(Math.min(2300, Math.max(700, moist[id] + (Math.random() - 0.5) * 60)));
+    send(`${d}/sensors/moisture${id}`, String(moist[id]));
+  }, 8000);
+  const replies = { sendip: '192.168.1.50', getpublicip: '203.0.113.7' };
+  return {
+    on(evt, fn) { if (evt === 'message') listeners.push(fn); },
+    subscribe() {},
+    publish(topic, payload, _opts, cb) {
+      cb && cb();
+      if (topic.endsWith('/command/')) {
+        if (replies[payload]) send(`${d}/alert/`, replies[payload]);
+        return;
+      }
+      const m = topic.match(/\/valves\/set\/tap(\d+)$/);
+      if (!m) return; // programs: the controller sends no reply
+      const n = parseInt(m[1], 10);
+      clearTimeout(timers[n]);
+      if (payload === 'OFF') emit(n, 'OFF');
+      else {
+        emit(n, 'ON');
+        const minutes = parseInt(payload, 10);
+        if (minutes > 0) timers[n] = setTimeout(() => emit(n, 'OFF'), minutes * 60000);
+      }
+    },
+    end() { clearInterval(timers.moist); Object.values(timers).forEach(clearTimeout); },
+  };
+}
+
+// ---------- close all ----------
+
+function setupCloseAll() {
+  $('#closeAllBtn').addEventListener('click', () => {
+    if (!confirm('לסגור את כל הברזים?')) return;
+    // One OFF per tap that is not known to be closed. The firmware keeps a single
+    // pending command (pendingCommand in Mqtt.cpp), so space them out.
+    const targets = taps.filter(t => t.state !== 'off');
+    if (!targets.length) { toast('כל הברזים כבר סגורים'); return; }
+    targets.forEach((t, i) => setTimeout(() => sendCommand(t.n, 'OFF'), i * 800));
+  });
+}
+
+// ---------- boot ----------
+
+function boot() {
+  setupOpenDialog();
+  setupSettingsDialog();
+  setupCloseAll();
+  Pages.init();
+  start();
+  tickTimer = setInterval(() => taps.forEach(t => t.state === 'on' && t.until && renderTap(t)), 1000);
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
+
+boot();

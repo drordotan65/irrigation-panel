@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f7a4d">
+  <meta name="description" content="לוח ברזים למחשב ההשקיה">
+  <title>לוח ברזים</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="title">
+      <h1 id="pageTitle">ברזים</h1>
+      <div class="device" id="deviceLabel">לא הוגדר בקר</div>
+    </div>
+    <div class="conn" id="conn" data-state="off" title="מצב חיבור">
+      <span class="dot"></span><span id="connText">לא מחובר</span>
+    </div>
+    <button class="icon-btn" id="settingsBtn" aria-label="הגדרות">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.7 1.7 1l.4 2.5h4l.4-2.5c.6-.3 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <section id="empty" class="empty" hidden>
+      <p>כדי להתחיל, הגדר את פרטי החיבור ואת מזהה הבקר.</p>
+      <button class="btn primary" id="emptySettingsBtn">פתח הגדרות</button>
+    </section>
+
+    <div id="pages" hidden>
+      <section class="page" data-page="valves">
+        <div class="toolbar" id="toolbar" hidden>
+          <button class="btn danger-outline" id="closeAllBtn">סגור את כל הברזים</button>
+        </div>
+        <div id="taps" class="taps" aria-live="polite"></div>
+        <p class="note" id="statusNote" hidden>
+          מצב "לא ידוע" מתעדכן כשהבקר מדווח על שינוי בברז.
+        </p>
+      </section>
+
+      <section class="page" data-page="sensors" hidden>
+        <h2 class="section-title">לחות אדמה</h2>
+        <div id="moistList" class="cards"></div>
+        <p id="moistEmpty" class="empty-small">עוד לא התקבלו קריאות לחות.</p>
+        <h2 class="section-title">מפסקים</h2>
+        <div id="switchList" class="cards"></div>
+        <p id="switchEmpty" class="empty-small">עוד לא התקבלו דיווחי מפסקים.</p>
+        <p class="hint">
+          השרת שומר את הקריאות גם כשהאפליקציה סגורה, ומציג 48 שעות אחרונות.
+          אם לא מגיע כלום, בדוק בדף ההגדרות של הבקר (שרת MQTT ← "בחר מה לפרסם לשרת") שהלחות והמפסקים מסומנים.
+        </p>
+      </section>
+
+      <section class="page" data-page="water" hidden>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">היום</span><span class="stat-value"><span id="waterToday">0</span> <small>ליטר</small></span></div>
+          <div class="stat"><span class="stat-label">7 ימים</span><span class="stat-value"><span id="waterWeek">0</span> <small>ליטר</small></span></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">ליטרים ביום</h2>
+          <div id="waterChart"></div>
+        </div>
+        <div class="card" id="waterTableCard">
+          <h2 class="card-title">לפי ברז</h2>
+          <table class="table" id="waterTable">
+            <thead><tr><th scope="col">ברז</th><th scope="col">היום</th><th scope="col">7 ימים</th><th scope="col">אחרונה</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="card" id="waterRecentCard">
+          <h2 class="card-title">השקיות אחרונות</h2>
+          <ul id="waterRecent" class="list"></ul>
+        </div>
+        <p id="waterEmpty" class="empty-small">עוד לא התקבלו נתוני זרימה.</p>
+        <p class="hint">
+          הבקר מדווח את כמות הליטרים בסוף כל השקיה, והשרת שומר את הדיווחים גם כשהאפליקציה סגורה.
+          אם לא מגיע כלום, בדוק בדף ההגדרות של הבקר שהזרימה מסומנת לפרסום.
+        </p>
+      </section>
+
+      <section class="page" data-page="programs" hidden>
+        <div id="programs" class="programs"></div>
+      </section>
+
+      <section class="page" data-page="system" hidden>
+        <div class="card">
+          <h2 class="card-title">פקודות לבקר</h2>
+          <div id="commands" class="cmds"></div>
+          <details class="advanced">
+            <summary>כיבוי תוספים ופעולות מתקדמות</summary>
+            <div id="advCommands" class="cmds"></div>
+          </details>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">הודעות מהבקר</h2>
+            <button class="btn small" id="clearAlerts" type="button">נקה</button>
+          </div>
+          <ul id="alertList" class="list log"></ul>
+          <p id="alertEmpty" class="empty-small">אין הודעות עדיין.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <nav class="tabbar" id="tabbar" hidden>
+    <button type="button" data-page="valves">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c3 4 6 7.2 6 10.5a6 6 0 0 1-12 0C6 10.2 9 7 12 3Z"/></svg>
+      <span>ברזים</span>
+    </button>
+    <button type="button" data-page="sensors">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16a8 8 0 1 1 16 0M12 16l4-5M4 20h16"/></svg>
+      <span>חיישנים</span>
+    </button>
+    <button type="button" data-page="water">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V12M10 20V6M15 20v-9M20 20V9"/></svg>
+      <span>מים</span>
+    </button>
+    <button type="button" data-page="programs">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>
+      <span>תוכניות</span>
+    </button>
+    <button type="button" data-page="system">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"/></svg>
+      <span>מערכת</span>
+      <b class="badge" id="alertBadge" hidden>0</b>
+    </button>
+  </nav>
+
+  <div id="chartTip" class="chart-tip" role="tooltip" hidden></div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <!-- Open-tap sheet -->
+  <dialog id="openDialog" class="sheet">
+    <form method="dialog">
+      <h2 id="openTitle">פתיחת ברז</h2>
+      <p class="muted">לכמה זמן לפתוח? הבקר יסגור את הברז בעצמו בסוף הזמן.</p>
+      <div class="dur-slider">
+        <output id="durValue" class="dur-value" for="durRange">10 דק׳</output>
+        <input type="range" id="durRange" min="1" max="30" step="1" value="10" aria-label="משך פתיחה בדקות">
+        <div class="dur-scale" aria-hidden="true"><span>1</span><span>10</span><span>20</span><span>30</span></div>
+      </div>
+      <button class="btn primary dur-open" id="durOpen" value="10">פתח ל־10 דק׳</button>
+      <details class="unlimited">
+        <summary>פתיחה ללא הגבלת זמן</summary>
+        <p class="muted">הברז יישאר פתוח עד שתסגור אותו. אם החיבור ינותק, הוא לא ייסגר לבד.</p>
+        <button class="btn warn" value="unlimited">פתח ללא הגבלה</button>
+      </details>
+      <div class="sheet-actions">
+        <button class="btn" value="cancel">ביטול</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog id="settingsDialog" class="sheet">
+    <form id="settingsForm" method="dialog">
+      <h2>הגדרות</h2>
+
+      <label>מזהה בקר (Topic)
+        <input name="device" autocomplete="off" spellcheck="false" dir="ltr" placeholder="Master3c71bf0a_4821" required>
+        <small>box_name ואחריו clientId, כפי שמופיע בבקר.</small>
+      </label>
+
+      <label>מספר ברזים
+        <input name="taps" type="number" min="1" max="16" inputmode="numeric" required>
+      </label>
+
+      <label>שמות ברזים (שורה לכל ברז, לא חובה)
+        <textarea name="names" rows="3" placeholder="דשא&#10;עצי פרי&#10;ערוגות"></textarea>
+      </label>
+
+      <fieldset>
+        <legend>ברוקר MQTT</legend>
+        <label>כתובת WebSocket
+          <input name="url" dir="ltr" spellcheck="false" placeholder="wss://mqtt.example.com/mqtt" required>
+        </label>
+        <label>משתמש
+          <input name="user" dir="ltr" autocomplete="username" spellcheck="false">
+        </label>
+        <label>סיסמה
+          <input name="pass" type="password" dir="ltr" autocomplete="current-password">
+        </label>
+        <label class="check">
+          <input name="remember" type="checkbox"> זכור סיסמה במכשיר הזה
+        </label>
+      </fieldset>
+
+      <label class="check">
+        <input name="demo" type="checkbox"> מצב הדגמה (בלי ברוקר, בקר מדומה)
+      </label>
+
+      <div class="sheet-actions">
+        <button class="btn" value="cancel" formnovalidate>ביטול</button>
+        <button class="btn primary" value="save">שמור והתחבר</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="tapTemplate">
+    <article class="tap" data-state="unknown">
+      <div class="tap-head">
+        <span class="lamp" aria-hidden="true"></span>
+        <div class="tap-title">
+          <h3 class="tap-name"></h3>
+          <div class="tap-state"></div>
+        </div>
+      </div>
+      <div class="tap-actions">
+        <button class="btn primary open-btn">פתח</button>
+        <button class="btn close-btn">סגור</button>
+      </div>
+    </article>
+  </template>
+
+  <script src="vendor/mqtt.min.js"></script>
+  <script src="pages.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
