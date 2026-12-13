@@ -28,6 +28,7 @@ const DEFAULTS = {
 
 // ---------- state ----------
 
+let setupApplied = false;   // set by applySetupLink() during loadSettings()
 let settings = loadSettings();
 let client = null;          // real mqtt.js client or demo client
 let taps = [];              // [{ n, state: 'unknown'|'on'|'off', pending: null|{want, timer}, until: ms|null }]
@@ -42,10 +43,28 @@ function loadSettings() {
     // allow ?device=... in the link (e.g. from a QR code on the controller)
     const params = new URLSearchParams(location.search);
     if (params.get('device')) s.device = params.get('device').trim();
+    applySetupLink(s);
     return s;
   } catch {
     return { ...DEFAULTS };
   }
+}
+
+// Setup link from scripts/add-controller.sh:
+//   ...?device=<id>#url=<wss url>&user=<app user>&pass=<password>
+// Everything after # stays in the browser (never sent to the web server).
+// Saved once, then removed from the address bar and from history.
+function applySetupLink(s) {
+  if (!/^#.*\b(url|pass)=/.test(location.hash)) return;
+  const p = new URLSearchParams(location.hash.slice(1));
+  for (const k of ['device', 'url', 'user', 'pass']) {
+    if (p.has(k)) s[k] = p.get(k).trim();
+  }
+  s.demo = false;
+  s.remember = true;
+  saveSettings(s);
+  history.replaceState(null, '', location.pathname + (s.device ? '?device=' + encodeURIComponent(s.device) : ''));
+  setupApplied = true;
 }
 
 function saveSettings(s) {
@@ -161,7 +180,7 @@ function renderTap(t) {
 }
 
 function renderAll() {
-  const configured = !!settings.device || settings.demo;
+  const configured = (!!settings.device && !!settings.url) || settings.demo;
   $('#empty').hidden = configured;
   $('#toolbar').hidden = !configured;
   $('#statusNote').hidden = !configured || !taps.some(t => t.state === 'unknown');
@@ -475,6 +494,7 @@ function boot() {
   setupCloseAll();
   Pages.init();
   start();
+  if (setupApplied) toast('ההגדרות נשמרו מהקישור. מתחבר לבקר…');
   tickTimer = setInterval(() => taps.forEach(t => t.state === 'on' && t.until && renderTap(t)), 1000);
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
