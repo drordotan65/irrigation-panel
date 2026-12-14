@@ -13,6 +13,7 @@
  *   <device>/programs/liters       d<day>s<h>:<mm>t<tap>:<liters>...E    adds to that day
  *   <device>/programs/tap          d<day>t<tap>s<hh>:<mm>e<hh>:<mm>...E  up to 3 ranges
  *   <device>/fert/status           retained JSON, fertilizer state (FERTILIZER_MODULE)
+ *   <device>/info                  retained JSON {"name": box_name}; <device> is the fixed chip ID
  *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset
  * The controller publishes without retain. The app keeps its own copy of what it
  * receives, and when the broker runs the history recorder (broker/recorder) it
@@ -121,6 +122,14 @@ const Pages = (() => {
       trim(data.flow, LIMITS.flow);
       save();
       if (current === 'water') renderWater();
+    } else if (rest === 'info') {
+      let info;
+      try { info = JSON.parse(text); } catch { return; }
+      const name = info && typeof info.name === 'string' ? info.name.trim() : '';
+      if (name === (data.name || '')) return;
+      data.name = name;
+      save();
+      renderName();
     } else if (rest === 'fert/status') {
       let st;
       try { st = JSON.parse(text); } catch { return; }
@@ -141,7 +150,7 @@ const Pages = (() => {
   }
 
   function subscriptions(device) {
-    return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`];
+    return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`, `${device}/info`];
   }
 
   // Separate, because a broker without the recorder may refuse it.
@@ -636,6 +645,18 @@ const Pages = (() => {
     $('#clearAlerts').hidden = data.alerts.length === 0;
   }
 
+  // ---------- controller name ----------
+
+  // The ID is the chip's; the name (box_name) is what the user calls it.
+  const deviceName = () => (settings.demo ? '' : data.name || '');
+
+  function renderName() {
+    const label = $('#deviceLabel');
+    if (settings.demo) return;
+    label.textContent = deviceName() || settings.device || 'לא הוגדר בקר';
+    label.title = deviceName() ? settings.device : '';
+  }
+
   // ---------- fertilizer ----------
 
   // The tab shows only for controllers that report a fertilizer state.
@@ -788,6 +809,7 @@ const Pages = (() => {
     buildSystem();
     buildFert();
     renderFertTab();
+    renderName();
     renderBadge();
     go(location.hash.slice(1));
   }
@@ -817,5 +839,5 @@ const Pages = (() => {
     save();
   }
 
-  return { init, onStart, onMessage, subscriptions, historyTopic, renderConn };
+  return { init, onStart, onMessage, subscriptions, historyTopic, renderConn, renderName };
 })();

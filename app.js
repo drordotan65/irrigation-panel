@@ -185,7 +185,8 @@ function renderAll() {
   $('#toolbar').hidden = !configured;
   $('#statusNote').hidden = !configured || !taps.some(t => t.state === 'unknown');
   $('#closeAllBtn').disabled = !isConnected();
-  $('#deviceLabel').textContent = settings.demo ? 'מצב הדגמה' : (settings.device || 'לא הוגדר בקר');
+  if (settings.demo) $('#deviceLabel').textContent = 'מצב הדגמה';
+  else Pages.renderName();
   $('#pages').hidden = !configured;
   $('#tabbar').hidden = !configured;
   taps.forEach(renderTap);
