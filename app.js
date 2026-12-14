@@ -450,6 +450,33 @@ function createDemoClient(count) {
     send(`${d}/sensors/moisture${id}`, String(moist[id]));
   }, 8000);
   const replies = { sendip: '192.168.1.50', getpublicip: '203.0.113.7' };
+  // the programs stored in the controller (like Mqtt.cpp jobs_mqtt_*)
+  const jobs = {};
+  for (let day = 1; day <= 7; day++) jobs[day] = { t: [], c: [], l: [] };
+  for (const day of [1, 3, 5]) jobs[day].t = [[1, 300, 315, 0], [2, 316, 336, 0], [3, 337, 347, 0]];
+  jobs[2].l = [[4, 1080, 40, 40, 0]];
+  jobs[6].c = [[2, 720, 840, 6, 30]];
+  const jobsSend = day => send(`${d}/jobs/${day}`, JSON.stringify(jobs[day]));
+  const jobsAll = () => { for (let day = 1; day <= 7; day++) jobsSend(day); };
+  setTimeout(jobsAll, 600);
+  const jobsProgram = (kind, p) => {
+    let m = p.match(/^d([1-7])s(\d{1,2}):(\d{1,2})((?:t\d:\d{1,2})+)E$/);
+    if (m && (kind === 'day' || kind === 'liters')) {
+      const day = +m[1];
+      let t = +m[2] * 60 + +m[3];
+      const items = [...m[4].matchAll(/t(\d):(\d+)/g)].map(x => [+x[1], +x[2]]);
+      if (kind === 'day') jobs[day].t = items.map(([tap, min]) => { const r = [tap, t, t + min, 0]; t += min + 1; return r; });
+      else items.forEach(([tap, l]) => jobs[day].l.push([tap, t, l, l, 0]));
+      return jobsSend(day);
+    }
+    m = p.match(/^d([1-7])t(\d)((?:s\d{1,2}:\d{2}e\d{1,2}:\d{2})+)E$/);
+    if (m && kind === 'tap') {
+      const day = +m[1], tap = +m[2];
+      const ranges = [...m[3].matchAll(/s(\d+):(\d+)e(\d+):(\d+)/g)].map(x => [tap, +x[1] * 60 + +x[2], +x[3] * 60 + +x[4], 0]);
+      jobs[day].t = jobs[day].t.filter(r => r[0] !== tap).concat(ranges);
+      jobsSend(day);
+    }
+  };
   // a fertilizer that runs a short made-up program (like Mqtt.cpp fert_mqtt_*)
   const fert = { on: 1, run: 0, done: 0, state: 0, group: 0, paused: 0, manual: 0, tank: 64, tankMax: 100 };
   const FERT_NAMES = { 0: 'IDLE', 1: 'CONFIG', 12: 'INJECT FERTILIZER', 13: 'FERTILIZING PAUSED', 15: 'WATERING', 98: 'ERROR_PAUSED', 150: 'UNKNOWN' };
@@ -497,10 +524,13 @@ function createDemoClient(count) {
       if (topic.endsWith('/command/')) {
         if (replies[payload]) send(`${d}/alert/`, replies[payload]);
         if (payload.startsWith('fert')) fertCommand(payload);
+        if (payload === 'getjobs') jobsAll();
         return;
       }
+      const pm = topic.match(/\/programs\/(day|liters|tap)$/);
+      if (pm) return jobsProgram(pm[1], payload);
       const m = topic.match(/\/valves\/set\/tap(\d+)$/);
-      if (!m) return; // programs: the controller sends no reply
+      if (!m) return;
       const n = parseInt(m[1], 10);
       clearTimeout(timers[n]);
       if (payload === 'OFF') emit(n, 'OFF');

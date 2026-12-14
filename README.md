@@ -14,6 +14,7 @@
 | הודעה | `<device>/alert/` | טקסט |
 | פקודה | `<device>/command/` | `restart`, `sendip`, `getpublicip`, `disalltaps`, `enalltaps`, `taplimits`, `notaplimits`, `dismail`, `dishal`, `disaddon`, `portforward`, ודישון: `fert:<0-9>`, `fertpause`, `fertresume`, `fertstop`, `fertreset` (התשובה ב־`alert/`) |
 | מצב דישון | `<device>/fert/status` | JSON עם retain: `on`, `run`, `done`, `state`, `name`, `report`, `group`, `paused`, `manual`, `tank`, `tankMax`. לשונית הדישון מופיעה רק כשהבקר מדווח עליו. |
+| תוכניות בבקר | `<device>/jobs/1` … `<device>/jobs/7` | JSON עם retain, יום אחד בכל הודעה (1 = ראשון): `t` תוכניות לפי זמן `[ברז,התחלה,סיום,פתוח]`, `c` טיימרים `[ברז,התחלה,סיום,חזרות,שניות]`, `l` לפי ליטרים `[ברז,התחלה,ליטרים,נותרו,פתוח]`. זמנים בדקות מחצות. הבקר שולח יום כשהוא משתנה; הפקודה `getjobs` ב־`command/` שולחת את כולם שוב. |
 | תוכנית בדקות | `<device>/programs/day` | `d1s5:00t2:20t3:5E` (מחליפה את היום) |
 | תוכנית בליטרים | `<device>/programs/liters` | `d1s5:00t2:40E` (מתווספת ליום) |
 | תוכנית לברז | `<device>/programs/tap` | `d1t2s05:00e05:30E` (עד 3 טווחים) |

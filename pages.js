@@ -14,6 +14,10 @@
  *   <device>/programs/tap          d<day>t<tap>s<hh>:<mm>e<hh>:<mm>...E  up to 3 ranges
  *   <device>/fert/status           retained JSON, fertilizer state (FERTILIZER_MODULE)
  *   <device>/info                  retained JSON {"name": box_name}; <device> is the fixed chip ID
+ *   <device>/jobs/<1-7>            retained JSON, the programs stored in the controller for that day:
+ *                                  {"t":[[tap,start,end,inopen]],"c":[[tap,start,end,repeats,onSec]],
+ *                                   "l":[[tap,start,liters,left,inopen]]}  times in minutes from midnight
+ *   <device>/command/ getjobs      the controller sends jobs/1..7 again
  *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset
  * The controller publishes without retain. The app keeps its own copy of what it
  * receives, and when the broker runs the history recorder (broker/recorder) it
@@ -69,7 +73,7 @@ const Pages = (() => {
   // ---------- storage ----------
 
   function emptyData() {
-    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null };
+    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null, jobs: {} };
   }
 
   function readAll() {
@@ -130,6 +134,12 @@ const Pages = (() => {
       data.name = name;
       save();
       renderName();
+    } else if ((m = rest.match(/^jobs\/([1-7])$/))) {
+      const day = parseJobs(text);
+      if (!day) return;
+      data.jobs = { ...(data.jobs || {}), [m[1]]: { ...day, ts: now } };
+      save();
+      if (current === 'programs') renderJobs();
     } else if (rest === 'fert/status') {
       let st;
       try { st = JSON.parse(text); } catch { return; }
@@ -150,7 +160,7 @@ const Pages = (() => {
   }
 
   function subscriptions(device) {
-    return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`, `${device}/info`];
+    return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`, `${device}/info`, `${device}/jobs/+`];
   }
 
   // Separate, because a broker without the recorder may refuse it.
@@ -206,6 +216,8 @@ const Pages = (() => {
 
   const pad2 = n => String(n).padStart(2, '0');
   const hm = mins => `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+  // a time range kept left-to-right inside Hebrew text (else it reads end–start)
+  const hmRange = (a, b) => `\u2066${hm(a)}–${hm(b)}\u2069`;
 
   function dayKey(ts) {
     const d = new Date(ts);
@@ -449,6 +461,72 @@ const Pages = (() => {
 
   // ---------- programs page ----------
 
+  // jobs/<day> payload -> {t, c, l}, each a list of number arrays; null if malformed
+  function parseJobs(text) {
+    let j;
+    try { j = JSON.parse(text); } catch { return null; }
+    if (!j || typeof j !== 'object') return null;
+    const out = {};
+    for (const [k, len] of [['t', 4], ['c', 5], ['l', 5]]) {
+      const list = j[k] == null ? [] : j[k];
+      if (!Array.isArray(list)) return null;
+      out[k] = list.filter(r => Array.isArray(r) && r.length >= len && r.slice(0, len).every(Number.isFinite));
+    }
+    return out;
+  }
+
+  function fmtDur(sec) {
+    if (sec < 60) return `${sec} שנ׳`;
+    return sec % 60 ? `${Math.floor(sec / 60)}:${pad2(sec % 60)} דק׳` : `${sec / 60} דק׳`;
+  }
+
+  // One line per program, sorted by start time
+  function jobLines(day) {
+    const rows = [];
+    for (const [tap, start, end, inopen] of day.t) {
+      rows.push({ start, tap, kind: 'זמן', text: hmRange(start, end), on: inopen === 1 });
+    }
+    for (const [tap, start, end, rept, onSec] of day.c) {
+      rows.push({ start, tap, kind: 'טיימר', text: `${hmRange(start, end)} · ${rept} פעמים, ${fmtDur(onSec)} כל פעם` });
+    }
+    for (const [tap, start, liters, left, inopen] of day.l) {
+      const rest = left > 0 && left < liters ? ` (נותרו ${left})` : '';
+      rows.push({ start, tap, kind: 'ליטרים', text: `${hm(start)} · ${liters} ליטר${rest}`, on: inopen === 1 });
+    }
+    return rows.sort((a, b) => a.start - b.start || a.tap - b.tap);
+  }
+
+  function renderJobs() {
+    const host = $('#jobs');
+    if (!host) return;
+    const jobs = data.jobs || {};
+    const days = Object.keys(jobs);
+    const list = $('#jobsList');
+    list.innerHTML = '';
+    $('#jobsAge').textContent = days.length ? 'עודכן ' + ago(Math.max(...days.map(d => jobs[d].ts || 0))) : '';
+    if (!days.length) {
+      list.append(h('p', { class: 'muted', text: 'הבקר עדיין לא שלח את התוכניות שלו. צריך גרסת קושחה שתומכת בזה; אפשר גם לבקש אותן עכשיו.' }));
+      return;
+    }
+    const today = new Date().getDay() + 1;
+    const empty = [];
+    for (let i = 0; i < 7; i++) {
+      const d = ((today - 1 + i) % 7) + 1;
+      const day = jobs[d];
+      if (!day) continue;
+      const rows = jobLines(day);
+      if (!rows.length) { empty.push(DAYS[d - 1]); continue; }
+      list.append(h('div', { class: 'job-day' },
+        h('h3', {}, DAYS[d - 1], d === today ? h('span', { class: 'chip', text: 'היום' }) : null),
+        h('ul', { class: 'list jobs' }, rows.map(r => h('li', {},
+          h('span', { class: 'job-tap', text: tapName(r.tap) }),
+          h('span', { class: 'job-when' }, r.text, r.on ? h('span', { class: 'chip on', text: 'פועל' }) : null),
+          h('span', { class: 'muted small', text: r.kind }))))));
+    }
+    if (!list.children.length) list.append(h('p', { class: 'muted', text: 'אין תוכניות השקיה בבקר.' }));
+    else if (empty.length) list.append(h('p', { class: 'muted small', text: 'ללא תוכנית: ' + empty.join(', ') }));
+  }
+
   function daySelect() {
     const today = new Date().getDay() + 1;
     return h('label', {}, 'יום',
@@ -514,7 +592,7 @@ const Pages = (() => {
       const day = DAYS[Number(form.day.value) - 1];
       if (!confirm(`לשלוח לבקר: ${title}, יום ${day}?\n\n${(r.lines || []).join('\n')}`)) return;
       publish(`programs/${topicSuffix}`, r.payload, () =>
-        toast('התוכנית נשלחה. הבקר לא מחזיר אישור; אפשר לבדוק בדף התוכניות של הבקר.'));
+        toast('התוכנית נשלחה. היא תופיע ב"תוכניות בבקר" תוך חצי דקה בערך.'));
     });
     const card = h('details', { class: 'card program' }, h('summary', { text: title }), form);
     card._update = update;
@@ -524,6 +602,17 @@ const Pages = (() => {
   function buildPrograms() {
     const host = $('#programs');
     host.innerHTML = '';
+
+    host.append(h('section', { class: 'card', id: 'jobs' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'תוכניות בבקר' }),
+        h('button', {
+          class: 'btn small-btn', type: 'button', text: 'רענן',
+          onclick: () => publish('command/', 'getjobs', () => toast('ביקשתי מהבקר לשלוח את התוכניות')),
+        })),
+      h('p', { class: 'muted small', id: 'jobsAge' }),
+      h('div', { id: 'jobsList' })));
+    host.append(h('h2', { class: 'section-title', text: 'שליחת תוכנית חדשה' }));
     const count = Math.min(settings.taps, PROGRAM_MAX_TAP);
 
     host.append(programCard({
@@ -540,7 +629,7 @@ const Pages = (() => {
         const sum = r.items.reduce((a, x) => a + x.v, 0);
         if (start + sum > LATEST_END) return { error: 'התוכנית מסתיימת אחרי 23:00, והבקר ידחה אותה. הקדם את שעת ההתחלה או קצר זמנים.' };
         let t = start;
-        const lines = r.items.map(x => { const a = t, b = t + x.v; t = b + 1; return `${tapName(x.tap)}: ${hm(a)}–${hm(b)}`; });
+        const lines = r.items.map(x => { const a = t, b = t + x.v; t = b + 1; return `${tapName(x.tap)}: ${hmRange(a, b)}`; });
         const payload = `d${f.day.value}s${Math.floor(start / 60)}:${pad2(start % 60)}` + r.items.map(x => `t${x.tap}:${x.v}`).join('') + 'E';
         return { payload, lines };
       },
@@ -594,7 +683,7 @@ const Pages = (() => {
           if (ranges[i][0] < ranges[i - 1][1]) return { error: 'יש טווחים חופפים' };
         }
         const tap = Number(f.tap.value);
-        const lines = ranges.map(([a, b]) => `${tapName(tap)}: ${hm(a)}–${hm(b)}`);
+        const lines = ranges.map(([a, b]) => `${tapName(tap)}: ${hmRange(a, b)}`);
         const payload = `d${f.day.value}t${tap}` + ranges.map(([a, b]) => `s${hm(a)}e${hm(b)}`).join('') + 'E';
         return { payload, lines };
       },
@@ -604,6 +693,7 @@ const Pages = (() => {
       host.append(h('p', { class: 'muted small', text: `הבקר מקבל תוכניות מרחוק רק לברזים 1–${PROGRAM_MAX_TAP}.` }));
     }
     refreshPrograms();
+    renderJobs();
   }
 
   function refreshPrograms() {
@@ -778,6 +868,7 @@ const Pages = (() => {
     if (page === 'water') renderWater();
     if (page === 'system') renderAlerts();
     if (page === 'fert') renderFert();
+    if (page === 'programs') renderJobs();
     window.scrollTo(0, 0);
   }
 

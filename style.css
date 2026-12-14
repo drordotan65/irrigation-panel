@@ -424,6 +424,15 @@ select {
 .range-row > span { padding-bottom: 12px; }
 .plan { margin: 0; padding-inline-start: 18px; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .plan:empty { display: none; }
+#jobs .card-head .btn { min-height: 36px; padding: 6px 12px; }
+#jobsAge:empty { display: none; }
+#jobsAge { margin: 2px 0 0; }
+.job-day h3 { margin: 12px 0 2px; font-size: .95rem; display: flex; align-items: center; gap: 8px; }
+.jobs li { padding: 6px 0; font-variant-numeric: tabular-nums; }
+.jobs li > .job-tap { flex: 0 0 auto; min-width: 5.5em; font-weight: 600; }
+.jobs .job-when { flex: 1; }
+.chip { font-size: .72rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.chip.on { border-color: var(--on); color: var(--on); margin-inline-start: 6px; }
 .form-error { color: var(--danger); font-size: .85rem; margin: 0; font-weight: 600; }
 .raw summary { cursor: pointer; color: var(--muted); font-size: .8rem; }
 .payload {
