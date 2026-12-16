@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION when files change.
-const VERSION = 'v10';
+const VERSION = 'v11';
 const CACHE = 'irrigation-panel-' + VERSION;
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'pages.js', 'vendor/mqtt.min.js',

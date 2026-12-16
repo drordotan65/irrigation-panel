@@ -50,12 +50,14 @@ function loadSettings() {
   }
 }
 
+function isSetupHash() { return /^#.*\b(url|pass)=/.test(location.hash); }
+
 // Setup link from scripts/add-controller.sh:
 //   ...?device=<id>#url=<wss url>&user=<app user>&pass=<password>
 // Everything after # stays in the browser (never sent to the web server).
 // Saved once, then removed from the address bar and from history.
 function applySetupLink(s) {
-  if (!/^#.*\b(url|pass)=/.test(location.hash)) return;
+  if (!isSetupHash()) return;
   const p = new URLSearchParams(location.hash.slice(1));
   for (const k of ['device', 'url', 'user', 'pass']) {
     if (p.has(k)) s[k] = p.get(k).trim();
@@ -559,7 +561,19 @@ function setupCloseAll() {
 
 // ---------- boot ----------
 
+// A setup link opened while the app is already open in this tab changes only the
+// part after #, so the browser does not reload the page: apply it here.
+function onSetupHash() {
+  if (!isSetupHash()) return;
+  setupApplied = false;
+  settings = loadSettings();
+  if ($('#settingsDialog').open) $('#settingsDialog').close('');
+  start();
+  if (setupApplied) toast('ההגדרות נשמרו מהקישור. מתחבר לבקר…');
+}
+
 function boot() {
+  window.addEventListener('hashchange', onSetupHash); // before Pages.init, which reads the hash too
   setupOpenDialog();
   setupSettingsDialog();
   setupCloseAll();
