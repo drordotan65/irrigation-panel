@@ -13,6 +13,10 @@
 | זרימה | `<device>/sensors/flow/tapN` | ליטרים של השקיה אחת |
 | הודעה | `<device>/alert/` | טקסט |
 | פקודה | `<device>/command/` | `restart`, `sendip`, `getpublicip`, `disalltaps`, `enalltaps`, `taplimits`, `notaplimits`, `dismail`, `dishal`, `disaddon`, `portforward`, ודישון: `fert:<0-9>`, `fertpause`, `fertresume`, `fertstop`, `fertreset` (התשובה ב־`alert/`) |
+| מחובר | `<device>/online/wifi`, `<device>/online/cell` | `1` / `0` עם retain. ה־`0` נשלח על ידי הברוקר (will) כשהחיבור נופל. |
+| מצב הבקר | `<device>/state` | JSON עם retain, פירוט ב־`src/Mqtt/app_panel.cpp`: ברזים פתוחים, מושהים, אחוז הפחתה, קליטה, סוללה, גרסה |
+| שמות ברזים | `<device>/names` | מערך JSON עם retain, השמות מדף הבקר `/hn`. שם שהוקלד בטלפון קודם לו. |
+| פקודה | `<device>/command/` | `pause:NN`, `enable:NN`, `cut:NN:PP` (0–90), `deltap:D:NN`, `delday:D`, `getstate` |
 | מצב דישון | `<device>/fert/status` | JSON עם retain: `on`, `run`, `done`, `state`, `name`, `report`, `group`, `paused`, `manual`, `tank`, `tankMax`. לשונית הדישון מופיעה רק כשהבקר מדווח עליו. |
 | תוכניות בבקר | `<device>/jobs/1` … `<device>/jobs/7` | JSON עם retain, יום אחד בכל הודעה (1 = ראשון): `t` תוכניות לפי זמן `[ברז,התחלה,סיום,פתוח]`, `c` טיימרים `[ברז,התחלה,סיום,חזרות,שניות]`, `l` לפי ליטרים `[ברז,התחלה,ליטרים,נותרו,פתוח]`. זמנים בדקות מחצות. הבקר שולח יום כשהוא משתנה; הפקודה `getjobs` ב־`command/` שולחת את כולם שוב. |
 | תוכנית בדקות | `<device>/programs/day` | `d1s5:00t2:20t3:5E` (מחליפה את היום) |
@@ -21,7 +25,7 @@
 
 יום 1 הוא ראשון. התוכניות מקבלות רק ברזים 1–9.
 
-הבקר שולח בלי retain. שירות ה־recorder בשרת (`broker/recorder`) שומר חיישנים, זרימה והודעות, ושולח לאפליקציה סיכום ב־`history/<device>` (retained) בכל התחברות. בלי השירות, האפליקציה רואה רק מה שהגיע בזמן שהיא הייתה פתוחה.
+הבקר שולח חיישנים, זרימה והודעות בלי retain. שירות ה־recorder בשרת (`broker/recorder`) שומר חיישנים, זרימה והודעות, ושולח לאפליקציה סיכום ב־`history/<device>` (retained) בכל התחברות. בלי השירות, האפליקציה רואה רק מה שהגיע בזמן שהיא הייתה פתוחה.
 היא שומרת אותם ב־localStorage של המכשיר.
 
 `<device>` הוא מזהה קבוע של הבקר, לפי שבב הבקר (`IRR` ואחריו כתובת ה־MAC, למשל `IRR68FE710DA1B2`). הוא לא משתנה כששם הבקר משתנה. השם עצמו מגיע ב־`<device>/info` ומוצג בראש האפליקציה.
@@ -31,6 +35,8 @@
 - `pages.js`: דפי החיישנים, המים, התוכניות והמערכת.
 - `vendor/mqtt.min.js`: ספריית mqtt.js 5.10.1 (MIT).
 - `manifest.webmanifest`, `sw.js`, `icons/`: התקנה למסך הבית ועבודה בלי רשת.
+
+בקר עם קושחה ישנה לא שולח `online`, `state` ו־`names`. האפליקציה עובדת איתו כרגיל ומסתירה את האפשרויות שתלויות בהם.
 
 ## הרצה מקומית
 ```

@@ -6,6 +6,7 @@
  * Talks to the controller exactly like the firmware expects (src/Mqtt/Mqtt.cpp):
  *   command: <device>/valves/set/tapNN     (two digits)  payload: ON | OFF | 1..30 (minutes)
  *   status:  <device>/valves/status/tapN   (no padding)  payload: ON | OFF
+ *   The state right after connecting comes from <device>/state (pages.js).
  */
 
 const SETTINGS_KEY = 'irrigation-panel.settings.v1';
@@ -122,7 +123,7 @@ function isConnected() {
 }
 
 function tapName(n) {
-  const name = (settings.names[n - 1] || '').trim();
+  const name = (settings.names[n - 1] || '').trim() || Pages.controllerTapName(n);
   return name ? `${n}. ${name}` : `ברז ${n}`;
 }
 
@@ -153,9 +154,24 @@ function buildTaps() {
     el.querySelector('.tap-name').textContent = tapName(t.n);
     el.querySelector('.open-btn').addEventListener('click', () => askOpen(t.n));
     el.querySelector('.close-btn').addEventListener('click', () => sendCommand(t.n, 'OFF'));
+    el.querySelector('.tap-more').addEventListener('click', () => openTapDialog(t.n));
     host.appendChild(el);
   }
   renderAll();
+}
+
+function tag(text, kind) {
+  const el = document.createElement('span');
+  el.className = 'tag ' + kind;
+  el.textContent = text;
+  return el;
+}
+
+function renderTapNames() {
+  for (const t of taps) {
+    const el = document.querySelector(`.tap[data-n="${t.n}"] .tap-name`);
+    if (el) el.textContent = tapName(t.n);
+  }
 }
 
 function renderTap(t) {
@@ -175,6 +191,15 @@ function renderTap(t) {
     text = 'מצב לא ידוע';
   }
   el.querySelector('.tap-state').textContent = text;
+
+  // paused / shortened, for controllers that report it
+  const info = Pages.tapInfo(t.n);
+  el.querySelector('.tap-more').hidden = !info;
+  const tags = el.querySelector('.tap-tags');
+  tags.innerHTML = '';
+  if (info && info.off) tags.append(tag('מושהה', 'off'));
+  if (info && info.cut) tags.append(tag(`מקוצר ב־${info.cut}%`, 'cut'));
+  tags.hidden = !tags.children.length;
 
   const online = isConnected();
   el.querySelector('.open-btn').disabled = !online || !!t.pending;
@@ -242,6 +267,68 @@ function onStatus(n, payload) {
   }
   saveTimers();
   renderAll();
+}
+
+// The tap states inside <device>/state: one digit per tap, zeros at the end left out.
+// A tap we are waiting for changes only when the controller did what was asked.
+function applyOpenTaps(open) {
+  for (const t of taps) {
+    const value = open[t.n - 1] === '1' ? 'ON' : 'OFF';
+    if (t.pending ? t.pending.want !== value : t.state === (value === 'ON' ? 'on' : 'off')) continue;
+    onStatus(t.n, value);
+  }
+}
+
+// The controller is offline: what we last heard may not be true any more.
+function forgetTapStates() {
+  for (const t of taps) if (!t.pending) t.state = 'unknown';
+  renderAll();
+}
+
+// ---------- tap dialog (pause, shorten) ----------
+
+let dialogTap = null;
+
+function openTapDialog(n) {
+  const info = Pages.tapInfo(n);
+  if (!info) return;
+  dialogTap = n;
+  const isOpen = taps[n - 1].state === 'on';
+  $('#tapDlgTitle').textContent = tapName(n);
+  $('#tapDlgState').textContent =
+    (info.off ? 'הברז מושהה: התוכניות לא יפעילו אותו.' : 'הברז פעיל: התוכניות מפעילות אותו.') +
+    (isOpen ? ' כדי לשנות זאת, סגור קודם את הברז.' : ' פתיחה ידנית אפשרית תמיד.');
+  const btn = $('#tapDlgPause');
+  btn.textContent = info.off ? 'אפשר את הברז' : 'השהה את הברז';
+  btn.value = info.off ? 'enable' : 'pause';
+  btn.disabled = isOpen || !isConnected();
+  $('#cutRange').value = String(info.cut);
+  $('#cutRange').dispatchEvent(new Event('input'));
+  $('#cutSave').disabled = !isConnected();
+  $('#tapDialog').returnValue = '';
+  $('#tapDialog').showModal();
+}
+
+function setupTapDialog() {
+  const range = $('#cutRange');
+  range.addEventListener('input', () => {
+    $('#cutValue').textContent = `${range.value}%`;
+    range.style.setProperty('--fill', `${(range.value / 90) * 100}%`);
+  });
+  $('#tapDlgPause').addEventListener('click', e => $('#tapDialog').close(e.currentTarget.value));
+  $('#tapDialog').addEventListener('close', () => {
+    const v = $('#tapDialog').returnValue;
+    const n = dialogTap;
+    dialogTap = null;
+    if (!n) return;
+    if (v === 'pause' || v === 'enable') {
+      Pages.command(`${v}:${pad2(n)}`, `${v === 'pause' ? 'השהיית' : 'אפשור'} ${tapName(n)}`);
+    } else if (v === 'cut') {
+      const info = Pages.tapInfo(n);
+      if (info && info.cut === Number(range.value)) return;
+      Pages.command(`cut:${pad2(n)}:${range.value}`, `הפחתה של ${range.value}% ב${tapName(n)}`);
+    }
+  });
 }
 
 // ---------- open dialog ----------
@@ -312,7 +399,7 @@ function setupSettingsDialog() {
     const f = $('#settingsForm');
     settings = {
       device: f.device.value.trim().replace(/\/+$/, ''),
-      taps: Math.min(16, Math.max(1, parseInt(f.taps.value, 10) || 8)),
+      taps: Math.min(40, Math.max(1, parseInt(f.taps.value, 10) || 8)),
       names: f.names.value.split('\n').map(s => s.trim()),
       url: f.url.value.trim(),
       user: f.user.value.trim(),
@@ -381,6 +468,7 @@ function start() {
     if (client !== c) return;
     everConnected = true;
     failedAttempts = 0;
+    Pages.onConnect(); // the broker sends online/state again
     setConn('on', 'מחובר');
     c.subscribe([statusFilter(), ...Pages.subscriptions(settings.device)], { qos: 0 }, err => {
       if (err) toast('ההרשמה לנושאים נכשלה: ' + err.message, true);
@@ -461,6 +549,49 @@ function createDemoClient(count) {
   const jobsSend = day => send(`${d}/jobs/${day}`, JSON.stringify(jobs[day]));
   const jobsAll = () => { for (let day = 1; day <= 7; day++) jobsSend(day); };
   setTimeout(jobsAll, 600);
+  // the state of the controller and the commands that change it (like app_panel.cpp)
+  const st = { off: {}, cut: { 2: 30 }, one: 1 };
+  const stateSend = () => {
+    let open = '', off = '', cut = '';
+    for (let n = 1; n <= count; n++) {
+      open += openedAt[n] ? '1' : '0';
+      off += st.off[n] ? '1' : '0';
+      cut += pad2(st.cut[n] || 0);
+    }
+    send(`${d}/state`, JSON.stringify({ v: 1, n: count, fw: 'DEMO', net: 'wifi', one: st.one,
+      open: open.replace(/0+$/, ''), off: off.replace(/0+$/, ''), cut: cut.replace(/(00)+$/, ''), rssi: -58, bat: 12.9 }));
+  };
+  setTimeout(() => {
+    send(`${d}/online/wifi`, '1');
+    send(`${d}/names`, JSON.stringify(['דשא', 'גדר חיה', 'TAP3']));
+    stateSend();
+  }, 200);
+  const panelCommand = cmd => {
+    const reply = t => send(`${d}/alert/`, t);
+    let m;
+    if ((m = cmd.match(/^(pause|enable):(\d+)$/))) {
+      const n = +m[2];
+      if (openedAt[n]) return reply(`ברז ${n} פתוח עכשיו. סגור אותו ונסה שוב`);
+      st.off[n] = m[1] === 'pause';
+      reply(m[1] === 'pause' ? `ברז ${n} הושהה, התוכניות לא יפעילו אותו` : `ברז ${n} אופשר, התוכניות יפעילו אותו`);
+    } else if ((m = cmd.match(/^cut:(\d+):(\d+)$/))) {
+      st.cut[+m[1]] = +m[2];
+      reply(+m[2] ? `ברז ${+m[1]}: זמן ההשקיה בתוכניות קוצר ב־${+m[2]}%` : `ברז ${+m[1]}: זמן ההשקיה חזר למלא`);
+    } else if ((m = cmd.match(/^(?:deltap:(\d):(\d+)|delday:(\d))$/))) {
+      const day = +(m[1] || m[3]), tap = m[2] ? +m[2] : 0;
+      for (const k of ['t', 'c', 'l']) {
+        if (jobs[day][k].some(r => (!tap || r[0] === tap) && openedAt[r[0]])) return reply('התוכנית לא נמחקה: ברז פתוח עכשיו. סגור אותו ונסה שוב');
+      }
+      for (const k of ['t', 'c', 'l']) jobs[day][k] = jobs[day][k].filter(r => tap && r[0] !== tap);
+      reply(tap ? `נמחקו התוכניות של ברז ${tap}` : 'נמחקו כל התוכניות של היום');
+      jobsSend(day);
+    } else if (cmd === 'disalltaps' || cmd === 'enalltaps') {
+      for (let n = 1; n <= count; n++) st.off[n] = cmd === 'disalltaps';
+    } else if (cmd === 'taplimits' || cmd === 'notaplimits') {
+      st.one = cmd === 'taplimits' ? 1 : 0;
+    } else if (cmd !== 'getstate') return;
+    stateSend();
+  };
   const jobsProgram = (kind, p) => {
     let m = p.match(/^d([1-7])s(\d{1,2}):(\d{1,2})((?:t\d:\d{1,2})+)E$/);
     if (m && (kind === 'day' || kind === 'liters')) {
@@ -527,6 +658,7 @@ function createDemoClient(count) {
         if (replies[payload]) send(`${d}/alert/`, replies[payload]);
         if (payload.startsWith('fert')) fertCommand(payload);
         if (payload === 'getjobs') jobsAll();
+        panelCommand(payload);
         return;
       }
       const pm = topic.match(/\/programs\/(day|liters|tap)$/);
@@ -575,6 +707,7 @@ function onSetupHash() {
 function boot() {
   window.addEventListener('hashchange', onSetupHash); // before Pages.init, which reads the hash too
   setupOpenDialog();
+  setupTapDialog();
   setupSettingsDialog();
   setupCloseAll();
   Pages.init();

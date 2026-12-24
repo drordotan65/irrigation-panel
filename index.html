@@ -32,7 +32,9 @@
       <button class="btn" id="emptySettingsBtn">הגדרה ידנית</button>
     </section>
 
-    <div id="pages" hidden>
+    <p id="ctrlOffline" class="banner" role="status" hidden></p>
+
+  <div id="pages" hidden>
       <section class="page" data-page="valves">
         <div class="toolbar" id="toolbar" hidden>
           <button class="btn danger-outline" id="closeAllBtn">סגור את כל הברזים</button>
@@ -132,6 +134,13 @@
       </section>
 
       <section class="page" data-page="system" hidden>
+        <div class="card" id="ctrlCard" hidden>
+          <div class="card-head">
+            <h2 class="card-title">מצב הבקר</h2>
+            <button class="btn small" id="ctrlRefresh" type="button">רענן</button>
+          </div>
+          <dl class="facts" id="ctrlFacts"></dl>
+        </div>
         <div class="card">
           <h2 class="card-title">פקודות לבקר</h2>
           <div id="commands" class="cmds"></div>
@@ -191,7 +200,7 @@
       <p class="muted">לכמה זמן לפתוח? הבקר יסגור את הברז בעצמו בסוף הזמן.</p>
       <div class="dur-slider">
         <output id="durValue" class="dur-value" for="durRange">10 דק׳</output>
-        <input type="range" id="durRange" min="1" max="30" step="1" value="10" aria-label="משך פתיחה בדקות">
+        <input type="range" class="range" id="durRange" min="1" max="30" step="1" value="10" aria-label="משך פתיחה בדקות">
         <div class="dur-scale" aria-hidden="true"><span>1</span><span>10</span><span>20</span><span>30</span></div>
       </div>
       <button class="btn primary dur-open" id="durOpen" value="10">פתח ל־10 דק׳</button>
@@ -206,7 +215,26 @@
     </form>
   </dialog>
 
-  <!-- Settings -->
+  <!-- Pause a tap, shorten its programs -->
+<dialog id="tapDialog" class="sheet">
+  <form method="dialog">
+    <h2 id="tapDlgTitle">הגדרות ברז</h2>
+    <p class="muted" id="tapDlgState"></p>
+    <button class="btn" id="tapDlgPause" type="button" value="pause"></button>
+    <div class="dur-slider">
+      <strong id="cutLabel">הפחתת זמן ההשקיה</strong>
+      <output id="cutValue" class="dur-value" for="cutRange">0%</output>
+      <input type="range" class="range" id="cutRange" min="0" max="90" step="10" value="0" aria-labelledby="cutLabel">
+      <p class="muted small">מקצר את התוכניות לפי זמן של הברז הזה, למשל בסתיו. לא משפיע על תוכניות ליטרים, על טיימר ועל פתיחה ידנית.</p>
+    </div>
+    <div class="sheet-actions">
+      <button class="btn" value="cancel">ביטול</button>
+      <button class="btn primary" id="cutSave" value="cut">שמור הפחתה</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Settings -->
   <dialog id="settingsDialog" class="sheet">
     <form id="settingsForm" method="dialog">
       <h2>הגדרות</h2>
@@ -217,10 +245,10 @@
       </label>
 
       <label>מספר ברזים
-        <input name="taps" type="number" min="1" max="16" inputmode="numeric" required>
+        <input name="taps" type="number" min="1" max="40" inputmode="numeric" required>
       </label>
 
-      <label>שמות ברזים (שורה לכל ברז, לא חובה)
+      <label>שמות ברזים (לא חובה, שורה לכל ברז. ריק = השם שנקבע בבקר)
         <textarea name="names" rows="3" placeholder="דשא&#10;עצי פרי&#10;ערוגות"></textarea>
       </label>
 
@@ -259,7 +287,11 @@
           <h3 class="tap-name"></h3>
           <div class="tap-state"></div>
         </div>
+        <button class="icon-btn tap-more" type="button" aria-label="הגדרות הברז" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></svg>
+        </button>
       </div>
+      <div class="tap-tags" hidden></div>
       <div class="tap-actions">
         <button class="btn primary open-btn">פתח</button>
         <button class="btn close-btn">סגור</button>

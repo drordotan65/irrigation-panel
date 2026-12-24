@@ -18,6 +18,11 @@
  *                                  {"t":[[tap,start,end,inopen]],"c":[[tap,start,end,repeats,onSec]],
  *                                   "l":[[tap,start,liters,left,inopen]]}  times in minutes from midnight
  *   <device>/command/ getjobs      the controller sends jobs/1..7 again
+ *   <device>/online/wifi, /cell    retained 1 | 0 (0 is the broker's will); online = any of them is 1
+ *   <device>/state                 retained JSON, see src/Mqtt/app_panel.cpp
+ *   <device>/names                 retained JSON array, the tap names set on the controller
+ *   <device>/command/ pause:NN | enable:NN | cut:NN:PP | deltap:D:NN | delday:D | getstate
+ * Older firmware has no online/state/names; the options that need them stay hidden.
  *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset
  * The controller publishes without retain. The app keeps its own copy of what it
  * receives, and when the broker runs the history recorder (broker/recorder) it
@@ -51,7 +56,7 @@ const COMMANDS = [
   { payload: 'sendip', label: 'שלח כתובת IP מקומית', desc: 'התשובה תופיע בהודעות למטה.' },
   { payload: 'getpublicip', label: 'שלח כתובת IP חיצונית', desc: 'התשובה תופיע בהודעות למטה.' },
   { payload: 'disalltaps', label: 'השהה את כל הברזים', desc: 'התוכניות לא יפעילו ברזים עד שתאפשר אותם שוב.', confirm: 'להשהות את כל הברזים? התוכניות לא יפעלו.' },
-  { payload: 'enalltaps', label: 'אפשר את כל הברזים', desc: 'התוכניות חוזרות לפעול.' },
+  { payload: 'enalltaps', label: 'אפשר את כל הברזים', desc: 'התוכניות חוזרות לפעול, גם בברזים שהושהו בנפרד.' },
   { payload: 'taplimits', label: 'פתיחת ברזים יחידנית', desc: 'ברז אחד פתוח בכל פעם.' },
   { payload: 'notaplimits', label: 'פתיחת ברזים מרובה', desc: 'כמה ברזים יכולים להיות פתוחים יחד.' },
   { payload: 'restart', label: 'הפעלה מחדש של הבקר', desc: 'הבקר יתנתק לזמן קצר ויתחבר שוב.', confirm: 'להפעיל מחדש את הבקר?', danger: true },
@@ -69,11 +74,13 @@ const Pages = (() => {
   let saveTimer = null;
   let unread = 0;
   let current = 'valves';
+  let online = {};        // { wifi: true, cell: false } as heard since the last connect
+  let liveState = false;  // data.state arrived since the last connect
 
   // ---------- storage ----------
 
   function emptyData() {
-    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null, jobs: {} };
+    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null, jobs: {}, state: null, tapNames: [] };
   }
 
   function readAll() {
@@ -140,6 +147,35 @@ const Pages = (() => {
       data.jobs = { ...(data.jobs || {}), [m[1]]: { ...day, ts: now } };
       save();
       if (current === 'programs') renderJobs();
+    } else if ((m = rest.match(/^online\/(wifi|cell)$/))) {
+      const was = controllerOnline();
+      online[m[1]] = text.trim() === '1';
+      const is = controllerOnline();
+      if (is === false && was !== false) forgetTapStates();
+      if (is === true && was === false && liveState) applyOpen();
+      renderAll();
+      if (current === 'system') renderController();
+    } else if (rest === 'state') {
+      let st;
+      try { st = JSON.parse(text); } catch { return; }
+      if (!st || typeof st !== 'object' || !(st.v >= 1)) return;
+      data.state = { ...st, ts: now };
+      liveState = true;
+      save();
+      if (controllerOnline() !== false) applyOpen();
+      renderAll();
+      if (current === 'system') renderController();
+      if (current === 'programs') renderJobs();
+    } else if (rest === 'names') {
+      let list;
+      try { list = JSON.parse(text); } catch { return; }
+      if (!Array.isArray(list) || JSON.stringify(list) === JSON.stringify(data.tapNames)) return;
+      data.tapNames = list.map(String);
+      save();
+      renderTapNames();
+      if (current === 'programs') renderJobs(); // do not rebuild a form being filled
+      else buildPrograms();
+      if (current === 'water') renderWater();
     } else if (rest === 'fert/status') {
       let st;
       try { st = JSON.parse(text); } catch { return; }
@@ -160,11 +196,68 @@ const Pages = (() => {
   }
 
   function subscriptions(device) {
-    return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`, `${device}/info`, `${device}/jobs/+`];
+    return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`, `${device}/info`, `${device}/jobs/+`,
+      `${device}/online/+`, `${device}/state`, `${device}/names`];
   }
 
   // Separate, because a broker without the recorder may refuse it.
   const historyTopic = device => `history/${device}`;
+
+  // ---------- controller state ----------
+
+  function onConnect() { online = {}; liveState = false; }
+
+  // true | false | null (older firmware does not tell)
+  function controllerOnline() {
+    const v = Object.values(online);
+    return v.length ? v.some(Boolean) : null;
+  }
+
+  function applyOpen() {
+    if (data.state && typeof data.state.open === 'string') applyOpenTaps(data.state.open);
+  }
+
+  // {off, cut} of one tap, or null when the controller does not report it
+  function tapInfo(n) {
+    const st = data.state;
+    if (!st) return null;
+    const at = (n - 1) * 2;
+    return { off: String(st.off || '')[n - 1] === '1', cut: parseInt(String(st.cut || '').slice(at, at + 2), 10) || 0 };
+  }
+
+  // The name set on the controller; TAP1, TAP2... are its defaults, not names.
+  function controllerTapName(n) {
+    const name = ((data.tapNames || [])[n - 1] || '').trim();
+    return /^TAP\d+$/i.test(name) ? '' : name;
+  }
+
+  const command = (payload, label) => publish('command/', payload, () => toast(`נשלח: ${label}`));
+
+  function signalText(rssi) {
+    const word = rssi >= -60 ? 'מצוינת' : rssi >= -70 ? 'טובה' : rssi >= -80 ? 'חלשה' : 'חלשה מאוד';
+    return `${word} (\u2066${rssi} dBm\u2069)`;
+  }
+
+  function renderController() {
+    const st = data.state;
+    const on = controllerOnline();
+    $('#ctrlCard').hidden = !st && on === null;
+    $('#ctrlRefresh').disabled = !isConnected() || on === false;
+    const rows = [];
+    if (on !== null) rows.push(['חיבור', on ? (online.wifi ? 'מחובר ב־WiFi' : 'מחובר בסלולר') : 'מנותק', on ? 'good' : 'bad']);
+    if (st) {
+      if (Number.isFinite(st.rssi) && st.net === 'wifi') rows.push(['קליטת WiFi', signalText(st.rssi)]);
+      if (Number.isFinite(st.bat)) rows.push(['סוללה', `${st.bat} וולט`]);
+      rows.push(['פתיחת ברזים', st.one ? 'ברז אחד בכל פעם' : 'כמה ברזים יחד']);
+      const paused = [...String(st.off || '')].flatMap((c, i) => (c === '1' ? [tapName(i + 1)] : []));
+      rows.push(['ברזים מושהים', paused.length ? paused.join(', ') : 'אין']);
+      if (st.fw) rows.push(['גרסת תוכנה', `\u2066${st.fw}\u2069`]);
+      rows.push(['עודכן', ago(st.ts)]);
+    }
+    const host = $('#ctrlFacts');
+    host.innerHTML = '';
+    for (const [k, v, cls] of rows) host.append(h('div', {}, h('dt', { text: k }), h('dd', { class: cls, text: v })));
+  }
 
   // ---------- server history ----------
 
@@ -508,6 +601,7 @@ const Pages = (() => {
       list.append(h('p', { class: 'muted', text: 'הבקר עדיין לא שלח את התוכניות שלו. צריך גרסת קושחה שתומכת בזה; אפשר גם לבקש אותן עכשיו.' }));
       return;
     }
+    const canDelete = !!data.state;
     const today = new Date().getDay() + 1;
     const empty = [];
     for (let i = 0; i < 7; i++) {
@@ -517,14 +611,30 @@ const Pages = (() => {
       const rows = jobLines(day);
       if (!rows.length) { empty.push(DAYS[d - 1]); continue; }
       list.append(h('div', { class: 'job-day' },
-        h('h3', {}, DAYS[d - 1], d === today ? h('span', { class: 'chip', text: 'היום' }) : null),
+        h('h3', {}, DAYS[d - 1], d === today ? h('span', { class: 'chip', text: 'היום' }) : null,
+          canDelete ? h('button', {
+            class: 'btn small job-day-del', type: 'button', text: 'מחק יום', disabled: !isConnected(),
+            onclick: () => askDelete(d, 0, rows),
+          }) : null),
         h('ul', { class: 'list jobs' }, rows.map(r => h('li', {},
           h('span', { class: 'job-tap', text: tapName(r.tap) }),
           h('span', { class: 'job-when' }, r.text, r.on ? h('span', { class: 'chip on', text: 'פועל' }) : null),
-          h('span', { class: 'muted small', text: r.kind }))))));
+          h('span', { class: 'muted small', text: r.kind }),
+          canDelete ? h('button', {
+            class: 'icon-btn job-del', type: 'button', 'aria-label': `מחק את תוכניות ${tapName(r.tap)} ביום ${DAYS[d - 1]}`, disabled: !isConnected(),
+            text: '✕', onclick: () => askDelete(d, r.tap, rows.filter(x => x.tap === r.tap)),
+          }) : null)))));
     }
     if (!list.children.length) list.append(h('p', { class: 'muted', text: 'אין תוכניות השקיה בבקר.' }));
     else if (empty.length) list.append(h('p', { class: 'muted small', text: 'ללא תוכנית: ' + empty.join(', ') }));
+  }
+
+  // tap 0 = the whole day. Everything of the tap on that day goes, so list it.
+  function askDelete(day, tap, rows) {
+    const what = tap ? `${tapName(tap)}, יום ${DAYS[day - 1]}` : `כל התוכניות של יום ${DAYS[day - 1]}`;
+    const lines = rows.map(r => `${tapName(r.tap)}: ${r.text}`).join('\n');
+    if (!confirm(`למחוק מהבקר: ${what}?\n\n${lines}`)) return;
+    command(tap ? `deltap:${day}:${pad2(tap)}` : `delday:${day}`, 'מחיקה. הרשימה תתעדכן בעוד כמה שניות');
   }
 
   function daySelect() {
@@ -839,6 +949,18 @@ const Pages = (() => {
     const online = isConnected();
     document.querySelectorAll('#commands button, #advCommands button').forEach(b => { b.disabled = !online; });
     refreshPrograms();
+    document.querySelectorAll('.job-del, .job-day-del').forEach(b => { b.disabled = !online; });
+    const cut = online && controllerOnline() === false;
+    $('#ctrlOffline').hidden = !cut;
+    $('#conn').dataset.ctrl = cut ? 'off' : '';
+    if (cut) {
+      $('#ctrlOffline').textContent = 'הבקר מנותק מהאינטרנט. התוכניות ממשיכות לפעול בו, אבל פקודות מהאפליקציה לא יגיעו עד שיתחבר.';
+      $('#connText').textContent = 'הבקר מנותק';
+    } else if ($('#conn').dataset.state === 'on') {
+      $('#connText').textContent = 'מחובר';
+    } else if ($('#conn').dataset.state === 'demo') {
+      $('#connText').textContent = 'הדגמה';
+    }
     if (current === 'fert') renderFert();
   }
 
@@ -866,7 +988,7 @@ const Pages = (() => {
     hideTip();
     if (page === 'sensors') renderSensors();
     if (page === 'water') renderWater();
-    if (page === 'system') renderAlerts();
+    if (page === 'system') { renderAlerts(); renderController(); }
     if (page === 'fert') renderFert();
     if (page === 'programs') renderJobs();
     window.scrollTo(0, 0);
@@ -884,6 +1006,7 @@ const Pages = (() => {
       renderAlerts();
     });
     setupFert();
+    $('#ctrlRefresh').addEventListener('click', () => command('getstate', 'בקשת מצב עדכני'));
     // refresh "x minutes ago" labels
     setInterval(() => {
       if (current === 'sensors') renderSensors();
@@ -894,7 +1017,9 @@ const Pages = (() => {
   // Called by app.js whenever the device or connection settings change.
   function onStart() {
     unread = 0;
+    onConnect();
     load();
+    renderTapNames();
     if (settings.demo && !data.flow.length && !Object.keys(data.moisture).length) seedDemo();
     buildPrograms();
     buildSystem();
@@ -930,5 +1055,5 @@ const Pages = (() => {
     save();
   }
 
-  return { init, onStart, onMessage, subscriptions, historyTopic, renderConn, renderName };
+  return { onConnect, tapInfo, controllerTapName, command, init, onStart, onMessage, subscriptions, historyTopic, renderConn, renderName };
 })();
