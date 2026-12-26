@@ -1032,6 +1032,19 @@ const Pages = (() => {
         h('td', { text: rain > 0 ? `${mm(rain)} (${pop}%)` : 'אין' }), h('td', { text: mm(et) })));
     }
 
+    const cut = Array.isArray(w.cut) ? w.cut : null; // firmware without the option doesn't send it
+    $('#wxCutCard').hidden = !cut;
+    if (cut) {
+      const [on, pct, max, ref, rain] = cut;
+      $('#wxCut').dataset.on = on ? '1' : '0';
+      $('#wxCut').textContent = !on ? 'כבוי: התוכניות פועלות במלוא הזמן. ההפעלה בדף מזג האוויר של הבקר.'
+        : w.fok !== 1 ? 'פעיל, אבל אין תחזית עדכנית ולכן אין קיצור.'
+          : pct > 0 ? `פעיל: השקיה שתתחיל עכשיו תקוצר ב־${pct}%` : 'פעיל: אין צורך בקיצור עכשיו';
+      $('#wxCutNote').hidden = !on;
+      $('#wxCutNote').textContent = `לעומת יום חם עם ${ref} מ״מ התאדות, עד ${max}%. ${rain ? 'גשם נחשב.' : 'גשם לא נחשב.'} ` +
+        'בברז עם חיישן לחות זה נקבע לפי סימון החיישן, ולכן הקיצור שם יכול להיות שונה.';
+    }
+
     const mode = $('#wxMode');
     mode.dataset.on = w.dec ? '1' : '0';
     mode.textContent = w.dec ? 'פעיל' : 'כבוי: התוכניות פועלות תמיד. ההפעלה בדף הלחות של הבקר.';

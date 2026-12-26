@@ -572,7 +572,7 @@ function createDemoClient(count) {
     const day = Math.floor(local / 86400);
     send(`${d}/weather`, JSON.stringify({
       v: 1, on: 1, cfg: 1, dec: 1, need: 2, now: [local - 1500, 17.4, 16.8, 71, 3.6, 802], city: 'Haifa', desc: 'scattered clouds',
-      ftime: local - 5400, fok: 1, h24: [1.9, 3.1],
+      ftime: local - 5400, fok: 1, cut: [1, 50, 50, 6, 1], h24: [1.9, 3.1],
       days: [[day, 13, 18, 1.1, 0, 0], [day + 1, 11, 16, 1.2, 6.4, 85], [day + 2, 10, 15, 1.0, 12.8, 100], [day + 3, 11, 17, 1.7, 0.6, 30], [day + 4, 12, 19, 2.2, 0, 0]],
       sen: [[1, 1, 1, 19.4, 13, 1, 1], [2, 2, 0, 0, 1, 1, 1], [3, 3, 1, 21.2, 6, 0, 1]],
       skip: [[local - 93600, 1, 1, 1512, 1540, 1620, 24], [local - 7200, 1, 1, 1498, 1521, 1620, 48]],
