@@ -51,7 +51,10 @@ const FERT_STATES = {
   21: 'משקה (שלב משאבה)', 22: 'משקה (שלב ראשי)', 98: 'נעצר', 99: 'מסיים דישון', 150: 'הדישון הסתיים',
 };
 const PROGRAM_MAX_TAP = 9; // the firmware's program parsers accept taps 1..9
-const LATEST_END = 23 * 60; // programs/day must end by 23:00
+const LATEST_END = 23 * 60; // programs/day must end by 23:00, liters must start by then
+const EARLIEST = 30; // 00:30: the controller keeps 23:30-00:30 for maintenance
+const LATEST_TAP_END = 23 * 60 + 30; // programs/tap must end by 23:30
+const EARLY_ERROR = 'אי אפשר להתחיל לפני 00:30. בין 23:30 ל־00:30 הבקר עסוק בתחזוקה יומית.';
 
 const COMMANDS = [
   { payload: 'sendip', label: 'שלח כתובת IP מקומית', desc: 'התשובה תופיע בהודעות למטה.' },
@@ -750,6 +753,7 @@ const Pages = (() => {
       compute(f) {
         const start = parseTime(f.start.value);
         if (start == null) return { error: 'בחר שעת התחלה' };
+        if (start < EARLIEST) return { error: EARLY_ERROR };
         const r = readTaps(f, count, 90, 'דקות');
         if (r.error) return r;
         const sum = r.items.reduce((a, x) => a + x.v, 0);
@@ -770,6 +774,8 @@ const Pages = (() => {
       compute(f) {
         const start = parseTime(f.start.value);
         if (start == null) return { error: 'בחר שעת התחלה' };
+        if (start < EARLIEST) return { error: EARLY_ERROR };
+        if (start > LATEST_END) return { error: 'תוכנית ליטרים יכולה להתחיל עד 23:00.' };
         const r = readTaps(f, count, 99, 'ליטרים');
         if (r.error) return r;
         const lines = [`התחלה ב־${hm(start)}`, ...r.items.map(x => `${tapName(x.tap)}: ${x.v} ליטר`)];
@@ -801,6 +807,8 @@ const Pages = (() => {
           const sa = parseTime(a), sb = parseTime(b);
           if (sa == null || sb == null) return { error: `טווח ${i}: מלא גם שעת התחלה וגם שעת סיום` };
           if (sb <= sa) return { error: `טווח ${i}: שעת הסיום חייבת להיות אחרי ההתחלה` };
+          if (sa < EARLIEST) return { error: `טווח ${i}: ${EARLY_ERROR}` };
+          if (sb > LATEST_TAP_END) return { error: `טווח ${i}: ההשקיה חייבת להסתיים עד 23:30.` };
           ranges.push([sa, sb]);
         }
         if (!ranges.length) return { error: 'הזן לפחות טווח זמן אחד' };
