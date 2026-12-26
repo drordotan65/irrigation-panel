@@ -22,7 +22,8 @@
  *   <device>/state                 retained JSON, see src/Mqtt/app_panel.cpp
  *   <device>/names                 retained JSON array, the tap names set on the controller
  *   <device>/command/ pause:NN | enable:NN | cut:NN:PP | deltap:D:NN | delday:D | getstate
- * Older firmware has no online/state/names; the options that need them stay hidden.
+ *   <device>/weather               retained JSON, the OpenWeather module, see src/Mqtt/weather_panel.cpp
+ * Older firmware has no online/state/names/weather; the options that need them stay hidden.
  *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset
  * The controller publishes without retain. The app keeps its own copy of what it
  * receives, and when the broker runs the history recorder (broker/recorder) it
@@ -34,12 +35,12 @@
  */
 
 const DATA_KEY = 'irrigation-panel.data.v1';
-const LIMITS = { moisture: 300, flow: 500, alerts: 200 };
+const LIMITS = { moisture: 300, flow: 500, alerts: 200, skips: 30 };
 const MOIST_MIN = 700;
 const MOIST_MAX = 2300;
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת']; // firmware day 1 = Sunday
 const DAYS_SHORT = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
-const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', fert: 'דישון', system: 'מערכת' };
+const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', fert: 'דישון', weather: 'מזג אוויר', system: 'מערכת' };
 const FERT_GROUPS = 10; // firmware GROUPS: 0..9
 // fertilization_state -> Hebrew (Fertilizer.cpp fertStates); 150 = finished, report shown
 const FERT_STATES = {
@@ -80,7 +81,7 @@ const Pages = (() => {
   // ---------- storage ----------
 
   function emptyData() {
-    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null, jobs: {}, state: null, tapNames: [] };
+    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null, jobs: {}, state: null, tapNames: [], weather: null, skips: [] };
   }
 
   function readAll() {
@@ -173,9 +174,24 @@ const Pages = (() => {
       data.tapNames = list.map(String);
       save();
       renderTapNames();
+      if (current === 'weather') renderWeather();
       if (current === 'programs') renderJobs(); // do not rebuild a form being filled
       else buildPrograms();
       if (current === 'water') renderWater();
+    } else if (rest === 'weather') {
+      let w;
+      try { w = JSON.parse(text); } catch { return; }
+      if (!w || typeof w !== 'object' || !(w.v >= 1)) return;
+      data.weather = w;
+      // the controller forgets its list on restart, so keep our own
+      for (const k of Array.isArray(w.skip) ? w.skip : []) {
+        if (!data.skips.some(x => x[0] === k[0] && x[1] === k[1])) data.skips.push(k);
+      }
+      data.skips.sort((a, b) => a[0] - b[0]);
+      trim(data.skips, LIMITS.skips);
+      save();
+      renderWeatherTab();
+      if (current === 'weather') renderWeather();
     } else if (rest === 'fert/status') {
       let st;
       try { st = JSON.parse(text); } catch { return; }
@@ -197,7 +213,7 @@ const Pages = (() => {
 
   function subscriptions(device) {
     return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`, `${device}/info`, `${device}/jobs/+`,
-      `${device}/online/+`, `${device}/state`, `${device}/names`];
+      `${device}/online/+`, `${device}/state`, `${device}/names`, `${device}/weather`];
   }
 
   // Separate, because a broker without the recorder may refuse it.
@@ -939,6 +955,105 @@ const Pages = (() => {
       fertSend('fertreset', 'ניקוי דוח הדישון', 'לנקות את דוח הדישון והשגיאות בבקר?'));
   }
 
+  // ---------- weather page ----------
+
+  // The controller sends its local clock as if it were UTC.
+  const ctrlTime = t => t * 1000 + new Date(t * 1000).getTimezoneOffset() * 60000;
+
+  // OpenWeather condition codes
+  function weatherText(id, fallback) {
+    if (id >= 200 && id < 300) return 'סופת רעמים';
+    if (id >= 300 && id < 400) return 'טפטוף';
+    if (id === 500) return 'גשם קל';
+    if (id === 501) return 'גשם';
+    if (id >= 502 && id < 511) return 'גשם חזק';
+    if (id >= 511 && id < 600) return 'ממטרים';
+    if (id >= 600 && id < 700) return 'שלג';
+    if (id === 731 || id === 751 || id === 761) return 'אבק';
+    if (id >= 700 && id < 800) return 'אובך או ערפל';
+    if (id === 800) return 'בהיר';
+    if (id === 801) return 'מעונן קלות';
+    if (id === 802) return 'מעונן חלקית';
+    if (id === 803 || id === 804) return 'מעונן';
+    return fallback || '';
+  }
+
+  const mm = v => `${Number(v).toFixed(1)} מ״מ`;
+  const ltr = t => `\u2066${t}\u2069`;
+
+  function renderWeatherTab() {
+    const show = !!data.weather && data.weather.on === 1;
+    $('#tabWeather').hidden = !show;
+    if (!show && current === 'weather') go('valves');
+  }
+
+  function sensorNote([, , , points, cycles, usable, learns], need) {
+    if (!learns) return 'ברז מרוחק: החיישן לא לומד ולא מבטל השקיה';
+    if (cycles < need) return `לומד את קצב הייבוש (${cycles} מתוך ${need})`;
+    const cal = `${points} נקודות למ״מ התאדות`;
+    return usable ? `מוכן · ${cal}` : `לא מבטל: אין קריאה עדכנית או שהחיישן סומן תקול · ${cal}`;
+  }
+
+  function renderWeather() {
+    const w = data.weather || {};
+    const facts = (sel, rows) => {
+      const host = $(sel);
+      host.innerHTML = '';
+      for (const [k, v] of rows) host.append(h('div', {}, h('dt', { text: k }), h('dd', { text: v })));
+    };
+
+    const n = w.now;
+    $('#wxCity').textContent = w.city ? `עכשיו ב־${ltr(w.city)}` : 'מזג האוויר עכשיו';
+    $('#wxAge').textContent = n ? ago(ctrlTime(n[0])) : '';
+    $('#wxNow').hidden = !n;
+    $('#wxEmpty').hidden = !!n;
+    $('#wxEmpty').textContent = w.cfg === 0
+      ? 'חסר מפתח או מיקום של OpenWeather. קבע אותם בדף מזג האוויר של הבקר.'
+      : 'הבקר עוד לא קיבל נתוני מזג אוויר.';
+    if (n) {
+      $('#wxTemp').textContent = ltr(`${Math.round(n[1])}°`);
+      $('#wxDesc').textContent = weatherText(n[5], w.desc);
+    }
+    facts('#wxFacts', n ? [['מרגיש כמו', ltr(`${Math.round(n[2])}°`)], ['לחות אוויר', `${n[3]}%`],
+      ['רוח', `${Math.round(n[4] * 3.6)} קמ״ש`]] : []);
+
+    const days = w.fok === 1 && Array.isArray(w.days) ? w.days : [];
+    $('#wxFcAge').textContent = w.ftime ? ago(ctrlTime(w.ftime)) : '';
+    $('#wxFcEmpty').hidden = days.length > 0;
+    $('#wxDays').hidden = !days.length;
+    facts('#wxDay', days.length && w.h24 ? [['התאדות ב־24 שעות', mm(w.h24[0])], ['גשם צפוי, לפי הסיכוי', mm(w.h24[1])]] : []);
+    const body = $('#wxDays tbody');
+    body.innerHTML = '';
+    const d0 = new Date();
+    const today = Math.floor((Date.now() - d0.getTimezoneOffset() * 60000) / 86400000);
+    for (const [day, lo, hi, et, rain, pop] of days) {
+      const name = day === today ? 'היום' : day === today + 1 ? 'מחר' : DAYS[(day + 4) % 7]; // 1/1/1970 = Thursday
+      body.append(h('tr', {}, h('th', { scope: 'row', text: name }), h('td', { text: ltr(`${lo}°–${hi}°`) }),
+        h('td', { text: rain > 0 ? `${mm(rain)} (${pop}%)` : 'אין' }), h('td', { text: mm(et) })));
+    }
+
+    const mode = $('#wxMode');
+    mode.dataset.on = w.dec ? '1' : '0';
+    mode.textContent = w.dec ? 'פעיל' : 'כבוי: התוכניות פועלות תמיד. ההפעלה בדף הלחות של הבקר.';
+    const list = $('#wxSensors');
+    list.innerHTML = '';
+    for (const row of w.sen || []) {
+      list.append(h('li', {}, h('div', {},
+        h('div', { text: `חיישן ${row[0]} · ${tapName(row[1])}` }),
+        h('div', { class: 'muted small', text: sensorNote(row, w.need || 2) })),
+        h('span', { class: 'chip', text: row[2] ? 'שטח פתוח' : 'מקורה' })));
+    }
+    if (!(w.sen || []).length) list.append(h('li', { class: 'muted', text: 'אין חיישן לחות שמקושר לברז.' }));
+
+    const skips = $('#wxSkips');
+    skips.innerHTML = '';
+    $('#wxSkipsEmpty').hidden = data.skips.length > 0;
+    for (const [t, tap, sen, now, predicted, limit, hours] of data.skips.slice().reverse()) {
+      skips.append(h('li', {}, h('span', { text: `${tapName(tap)} · ${ltr(fmtTime(ctrlTime(t)))}` }),
+        h('span', { class: 'muted small', text: `חיישן ${sen}: הקריאה הייתה ${now} והתחזית הייתה עד ${predicted} תוך ${hours} שעות, מתחת לסף ${limit}.` })));
+    }
+  }
+
   function renderBadge() {
     const b = $('#alertBadge');
     b.hidden = unread === 0;
@@ -990,6 +1105,7 @@ const Pages = (() => {
     if (page === 'water') renderWater();
     if (page === 'system') { renderAlerts(); renderController(); }
     if (page === 'fert') renderFert();
+    if (page === 'weather') renderWeather();
     if (page === 'programs') renderJobs();
     window.scrollTo(0, 0);
   }
@@ -1011,6 +1127,7 @@ const Pages = (() => {
     setInterval(() => {
       if (current === 'sensors') renderSensors();
       if (current === 'fert') renderFert();
+      if (current === 'weather') renderWeather();
     }, 60000);
   }
 
@@ -1025,6 +1142,7 @@ const Pages = (() => {
     buildSystem();
     buildFert();
     renderFertTab();
+    renderWeatherTab();
     renderName();
     renderBadge();
     go(location.hash.slice(1));

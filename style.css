@@ -469,6 +469,15 @@ select {
 .fert-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .fert-actions .btn[hidden] { display: none; }
 
+/* weather */
+.wx-now { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+.wx-desc { font-size: 1.05rem; }
+.wx-mode { margin: 0 0 4px; font-weight: 600; }
+.wx-mode[data-on="1"] { color: var(--on); }
+.wx-mode[data-on="0"] { color: var(--muted); }
+#wxDays { margin-top: 6px; }
+#wxSkips li { align-items: stretch; }
+
 /* controller state */
 .conn[data-ctrl="off"] .dot { background: var(--danger); }
 .banner { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--danger); background: var(--card); font-size: .9rem; }

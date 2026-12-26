@@ -133,6 +133,47 @@
         </p>
       </section>
 
+      <section class="page" data-page="weather" hidden>
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" id="wxCity">מזג האוויר עכשיו</h2>
+            <span class="muted small" id="wxAge"></span>
+          </div>
+          <div class="wx-now" id="wxNow">
+            <div class="big" id="wxTemp"></div>
+            <div class="wx-desc" id="wxDesc"></div>
+          </div>
+          <dl class="facts" id="wxFacts"></dl>
+          <p class="empty-small" id="wxEmpty"></p>
+        </div>
+        <div class="card" id="wxForecast">
+          <div class="card-head">
+            <h2 class="card-title">תחזית</h2>
+            <span class="muted small" id="wxFcAge"></span>
+          </div>
+          <dl class="facts" id="wxDay"></dl>
+          <table class="table" id="wxDays">
+            <thead><tr><th scope="col">יום</th><th scope="col">טמפ׳</th><th scope="col">גשם</th><th scope="col">התאדות</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p class="empty-small" id="wxFcEmpty">אין תחזית עדכנית, ולכן הבקר לא יבטל השקיות.</p>
+        </div>
+        <div class="card">
+          <h2 class="card-title">ביטול השקיה לפי תחזית</h2>
+          <p class="wx-mode" id="wxMode"></p>
+          <ul id="wxSensors" class="list"></ul>
+        </div>
+        <div class="card">
+          <h2 class="card-title">השקיות שבוטלו</h2>
+          <ul id="wxSkips" class="list log"></ul>
+          <p class="empty-small" id="wxSkipsEmpty">לא בוטלו השקיות.</p>
+        </div>
+        <p class="hint">
+          הבקר מבטל השקיה מתוכננת כשהאדמה צפויה להישאר לחה עד ההשקיה הבאה.
+          המיקום, המפתח וסימון החיישנים שבשטח פתוח נקבעים בדף מזג האוויר של הבקר.
+        </p>
+      </section>
+
       <section class="page" data-page="system" hidden>
         <div class="card" id="ctrlCard" hidden>
           <div class="card-head">
@@ -181,6 +222,10 @@
     <button type="button" data-page="fert" id="tabFert" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v5l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3M7.5 14h9"/></svg>
       <span>דישון</span>
+    </button>
+    <button type="button" data-page="weather" id="tabWeather" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 12.1 3.5 3.5 0 0 0 7 19Z"/></svg>
+      <span>מזג אוויר</span>
     </button>
     <button type="button" data-page="system">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"/></svg>
