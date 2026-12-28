@@ -12,13 +12,13 @@
 | מפסק | `<device>/sensors/switchN` | `1` / `0` |
 | זרימה | `<device>/sensors/flow/tapN` | ליטרים של השקיה אחת |
 | הודעה | `<device>/alert/` | טקסט |
-| פקודה | `<device>/command/` | `restart`, `sendip`, `getpublicip`, `disalltaps`, `enalltaps`, `taplimits`, `notaplimits`, `dismail`, `dishal`, `disaddon`, `portforward`, ודישון: `fert:<0-9>`, `fertpause`, `fertresume`, `fertstop`, `fertreset` (התשובה ב־`alert/`) |
+| פקודה | `<device>/command/` | `restart`, `sendip`, `getpublicip`, `disalltaps`, `enalltaps`, `taplimits`, `notaplimits`, `dismail`, `dishal`, `disaddon`, `portforward`, ודישון: `fert:<0-9>`, `fertpause`, `fertresume`, `fertstop`, `fertreset`, `fertdisable` (חסימת המודול, לא בזמן דישון) (התשובה ב־`alert/`) |
 | מחובר | `<device>/online/wifi`, `<device>/online/cell` | `1` / `0` עם retain. ה־`0` נשלח על ידי הברוקר (will) כשהחיבור נופל. |
 | מצב הבקר | `<device>/state` | JSON עם retain, פירוט ב־`src/Mqtt/app_panel.cpp`: ברזים פתוחים, מושהים, אחוז הפחתה, קליטה, סוללה, גרסה |
 | שמות ברזים | `<device>/names` | מערך JSON עם retain, השמות מדף הבקר `/hn`. שם שהוקלד בטלפון קודם לו. |
 | פקודה | `<device>/command/` | `pause:NN`, `enable:NN`, `cut:NN:PP` (0–90), `deltap:D:NN`, `delday:D`, `getstate` |
 | מזג אוויר | `<device>/weather` | JSON עם retain, פירוט ב־`src/Mqtt/weather_panel.cpp`: מזג האוויר עכשיו, תחזית לפי יום, קיצור ההשקיה לפי מזג האוויר, מצב הלמידה של חיישני הלחות והשקיות שבוטלו. הלשונית מופיעה רק כשמודול OpenWeather פעיל בבקר. |
-| מצב דישון | `<device>/fert/status` | JSON עם retain: `on`, `run`, `done`, `state`, `name`, `report`, `group`, `paused`, `manual`, `tank`, `tankMax`. לשונית הדישון מופיעה רק כשהבקר מדווח עליו. |
+| מצב דישון | `<device>/fert/status` | JSON עם retain: `on`, `run`, `done`, `state`, `name`, `report`, `group`, `paused`, `manual`, `tank`, `tankMax`, `dis` (הקושחה מכירה את `fertdisable`). לשונית הדישון מופיעה רק כשהבקר מדווח עליו. |
 | תוכניות בבקר | `<device>/jobs/1` … `<device>/jobs/7` | JSON עם retain, יום אחד בכל הודעה (1 = ראשון): `t` תוכניות לפי זמן `[ברז,התחלה,סיום,פתוח]`, `c` טיימרים `[ברז,התחלה,סיום,חזרות,שניות]`, `l` לפי ליטרים `[ברז,התחלה,ליטרים,נותרו,פתוח]`. זמנים בדקות מחצות. הבקר שולח יום כשהוא משתנה; הפקודה `getjobs` ב־`command/` שולחת את כולם שוב. |
 | תוכנית בדקות | `<device>/programs/day` | `d1s5:00t2:20t3:5E` (מחליפה את היום) |
 | תוכנית בליטרים | `<device>/programs/liters` | `d1s5:00t2:40E` (מתווספת ליום) |

@@ -24,7 +24,7 @@
  *   <device>/command/ pause:NN | enable:NN | cut:NN:PP | deltap:D:NN | delday:D | getstate
  *   <device>/weather               retained JSON, the OpenWeather module, see src/Mqtt/weather_panel.cpp
  * Older firmware has no online/state/names/weather; the options that need them stay hidden.
- *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset
+ *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset | fertdisable
  * The controller publishes without retain. The app keeps its own copy of what it
  * receives, and when the broker runs the history recorder (broker/recorder) it
  * also gets the retained summary history/<device> on connect, which covers the
@@ -71,6 +71,7 @@ const ADVANCED_COMMANDS = [
   { payload: 'dismail', label: 'כבה שליחת דואר', desc: 'הפעלה מחדש רק מדף ההגדרות של הבקר.', confirm: 'לכבות את שליחת הדואר מהבקר?' },
   { payload: 'dishal', label: 'כבה מד זרימה', desc: 'הפעלה מחדש רק מדף ההגדרות של הבקר.', confirm: 'לכבות את מד הזרימה? לא יהיו נתוני ליטרים.' },
   { payload: 'disaddon', label: 'כבה מפסקים ולחות', desc: 'הפעלה מחדש רק מדף ההגדרות של הבקר.', confirm: 'לכבות את תוספי המפסקים והלחות?' },
+  { payload: 'fertdisable', id: 'cmdFertOff', label: 'חסום את מודול הדישון', desc: 'דישונים, גם מתוזמנים, לא יפעלו. הפעלה מחדש רק מדף התוספים של הבקר.', confirm: 'לחסום את מודול הדישון? דישונים מתוזמנים לא יפעלו. אפשר להפעיל אותו שוב רק מדף התוספים של הבקר.', danger: true },
   { payload: 'portforward', label: 'הפניית פורט בנתב הביתי', desc: 'פותח בנתב (UPnP) גישה מהאינטרנט לדף הבקר. השתמש רק אם אתה צריך גישה ישירה לדף.', confirm: 'לפתוח בנתב גישה מהאינטרנט לדף הבקר?', danger: true },
 ];
 
@@ -838,7 +839,7 @@ const Pages = (() => {
   // ---------- system pages: messages, commands ----------
 
   function commandButton(c) {
-    return h('div', { class: 'cmd' },
+    return h('div', { class: 'cmd', id: c.id },
       h('div', {}, h('div', { class: 'cmd-label', text: c.label }), h('div', { class: 'muted small', text: c.desc })),
       h('button', {
         class: 'btn ' + (c.danger ? 'danger-outline' : ''), type: 'button', text: 'שלח',
@@ -887,6 +888,9 @@ const Pages = (() => {
   // The tab shows only for controllers that report a fertilizer state.
   function renderFertTab() {
     $('#tabFert').hidden = !data.fert;
+    // blocking the module: only while it is on, and only firmware that knows the command (dis)
+    const off = $('#cmdFertOff');
+    if (off) off.hidden = !(data.fert && data.fert.on === 1 && data.fert.dis === 1);
   }
 
   function buildFert() {

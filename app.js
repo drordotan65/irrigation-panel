@@ -624,7 +624,7 @@ function createDemoClient(count) {
     }
   };
   // a fertilizer that runs a short made-up program (like Mqtt.cpp fert_mqtt_*)
-  const fert = { on: 1, run: 0, done: 0, state: 0, group: 0, paused: 0, manual: 0, tank: 64, tankMax: 100 };
+  const fert = { on: 1, run: 0, done: 0, state: 0, group: 0, paused: 0, manual: 0, tank: 64, tankMax: 100, dis: 1 };
   const FERT_NAMES = { 0: 'IDLE', 1: 'CONFIG', 12: 'INJECT FERTILIZER', 13: 'FERTILIZING PAUSED', 15: 'WATERING', 98: 'ERROR_PAUSED', 150: 'UNKNOWN' };
   const fertStatus = () => send(`${d}/fert/status`, JSON.stringify({
     ...fert, name: FERT_NAMES[fert.paused ? 13 : fert.state] || 'UNKNOWN',
@@ -644,6 +644,7 @@ function createDemoClient(count) {
   const fertCommand = cmd => {
     const reply = t => send(`${d}/alert/`, 'דישון: ' + t);
     let m;
+    if (!fert.on) return reply('מודול הדישון כבוי בבקר');
     if ((m = cmd.match(/^fert:(\d)$/))) {
       if (fert.done) return reply('הדישון הקודם הסתיים. נקה את הדוח לפני דישון חדש');
       if (fert.run) return reply(`כבר פועל דישון לקבוצה ${fert.group}`);
@@ -658,6 +659,10 @@ function createDemoClient(count) {
       if (fert.run) return reply('הדישון עדיין פועל. עצור אותו קודם');
       Object.assign(fert, { done: 0, state: 0, manual: 0, tank: 64 });
       reply('הדוח נוקה, מוכן לדישון חדש');
+    } else if (cmd === 'fertdisable') {
+      if (fert.run) return reply('הדישון פועל. עצור אותו ואז חסום את המודול');
+      Object.assign(fert, { on: 0, done: 0, state: 0, manual: 0 });
+      reply('מודול הדישון נחסם. דישונים מתוזמנים לא יפעלו');
     } else return;
     fertStatus();
     fertStep();
