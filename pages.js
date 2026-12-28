@@ -40,7 +40,8 @@ const MOIST_MIN = 700;
 const MOIST_MAX = 2300;
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת']; // firmware day 1 = Sunday
 const DAYS_SHORT = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
-const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', fert: 'דישון', weather: 'מזג אוויר', system: 'מערכת' };
+const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', fert: 'דישון', weather: 'מזג אוויר', system: 'הודעות המערכת', commands: 'פקודות לבקר' };
+const PARENT_TAB = { commands: 'system' }; // pages without a tab of their own
 const FERT_GROUPS = 10; // firmware GROUPS: 0..9
 // fertilization_state -> Hebrew (Fertilizer.cpp fertStates); 150 = finished, report shown
 const FERT_STATES = {
@@ -57,8 +58,8 @@ const LATEST_TAP_END = 23 * 60 + 30; // programs/tap must end by 23:30
 const EARLY_ERROR = 'אי אפשר להתחיל לפני 00:30. בין 23:30 ל־00:30 הבקר עסוק בתחזוקה יומית.';
 
 const COMMANDS = [
-  { payload: 'sendip', label: 'שלח כתובת IP מקומית', desc: 'התשובה תופיע בהודעות למטה.' },
-  { payload: 'getpublicip', label: 'שלח כתובת IP חיצונית', desc: 'התשובה תופיע בהודעות למטה.' },
+  { payload: 'sendip', label: 'שלח כתובת IP מקומית', desc: 'התשובה תופיע בדף ההודעות.' },
+  { payload: 'getpublicip', label: 'שלח כתובת IP חיצונית', desc: 'התשובה תופיע בדף ההודעות.' },
   { payload: 'disalltaps', label: 'השהה את כל הברזים', desc: 'התוכניות לא יפעילו ברזים עד שתאפשר אותם שוב.', confirm: 'להשהות את כל הברזים? התוכניות לא יפעלו.' },
   { payload: 'enalltaps', label: 'אפשר את כל הברזים', desc: 'התוכניות חוזרות לפעול, גם בברזים שהושהו בנפרד.' },
   { payload: 'taplimits', label: 'פתיחת ברזים יחידנית', desc: 'ברז אחד פתוח בכל פעם.' },
@@ -158,7 +159,7 @@ const Pages = (() => {
       if (is === false && was !== false) forgetTapStates();
       if (is === true && was === false && liveState) applyOpen();
       renderAll();
-      if (current === 'system') renderController();
+      if (current === 'commands') renderController();
     } else if (rest === 'state') {
       let st;
       try { st = JSON.parse(text); } catch { return; }
@@ -168,7 +169,7 @@ const Pages = (() => {
       save();
       if (controllerOnline() !== false) applyOpen();
       renderAll();
-      if (current === 'system') renderController();
+      if (current === 'commands') renderController();
       if (current === 'programs') renderJobs();
     } else if (rest === 'names') {
       let list;
@@ -834,7 +835,7 @@ const Pages = (() => {
     document.querySelectorAll('#programs .program').forEach(c => c._update && c._update());
   }
 
-  // ---------- system page ----------
+  // ---------- system pages: messages, commands ----------
 
   function commandButton(c) {
     return h('div', { class: 'cmd' },
@@ -849,7 +850,7 @@ const Pages = (() => {
   }
 
   function buildSystem() {
-    const main = $('#commands');
+    const main = $('#commandList');
     main.innerHTML = '';
     COMMANDS.forEach(c => main.append(commandButton(c)));
     const adv = $('#advCommands');
@@ -1076,14 +1077,15 @@ const Pages = (() => {
   }
 
   function renderBadge() {
-    const b = $('#alertBadge');
-    b.hidden = unread === 0;
-    b.textContent = unread > 9 ? '9+' : String(unread);
+    document.querySelectorAll('.alert-badge').forEach(b => {
+      b.hidden = unread === 0;
+      b.textContent = unread > 9 ? '9+' : String(unread);
+    });
   }
 
   function renderConn() {
     const online = isConnected();
-    document.querySelectorAll('#commands button, #advCommands button').forEach(b => { b.disabled = !online; });
+    document.querySelectorAll('#commandList button, #advCommands button').forEach(b => { b.disabled = !online; });
     refreshPrograms();
     document.querySelectorAll('.job-del, .job-day-del').forEach(b => { b.disabled = !online; });
     const cut = online && controllerOnline() === false;
@@ -1117,14 +1119,15 @@ const Pages = (() => {
     current = page;
     document.querySelectorAll('.page').forEach(p => { p.hidden = p.dataset.page !== page; });
     document.querySelectorAll('.tabbar button').forEach(b => {
-      if (b.dataset.page === page) b.setAttribute('aria-current', 'page');
+      if (b.dataset.page === (PARENT_TAB[page] || page)) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
     $('#pageTitle').textContent = PAGE_TITLES[page];
     hideTip();
     if (page === 'sensors') renderSensors();
     if (page === 'water') renderWater();
-    if (page === 'system') { renderAlerts(); renderController(); }
+    if (page === 'system') renderAlerts();
+    if (page === 'commands') renderController();
     if (page === 'fert') renderFert();
     if (page === 'weather') renderWeather();
     if (page === 'programs') renderJobs();
@@ -1132,7 +1135,7 @@ const Pages = (() => {
   }
 
   function init() {
-    document.querySelectorAll('.tabbar button').forEach(b =>
+    document.querySelectorAll('.tabbar button, .subtabs button').forEach(b =>
       b.addEventListener('click', () => { location.hash = b.dataset.page === 'valves' ? '' : b.dataset.page; go(b.dataset.page); }));
     window.addEventListener('hashchange', () => go(location.hash.slice(1)));
     $('#clearAlerts').addEventListener('click', () => {

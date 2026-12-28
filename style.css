@@ -442,6 +442,15 @@ select {
 }
 
 /* system */
+.subtabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); }
+.subtabs button {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  font: inherit; min-height: 44px; border: 0; border-radius: calc(var(--radius) - 4px);
+  background: none; color: var(--muted); cursor: pointer;
+}
+.subtabs button[aria-current="page"] { background: var(--bg); color: var(--primary); font-weight: 700; }
+.subtabs .badge { position: static; }
+.subtabs .badge[hidden] { display: none; }
 .cmds { display: flex; flex-direction: column; }
 .cmd { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .cmd:last-child { border-bottom: 0; }

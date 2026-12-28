@@ -129,7 +129,7 @@
         </div>
         <p class="hint">
           הגדרות הדישון (דשנים, תמיסות, מיכל וקבוצות ברזים) נעשות רק בדף הדישון של הבקר.
-          תשובות הבקר מופיעות כהודעה ובדף מערכת.
+          תשובות הבקר מופיעות כהודעה ובדף הודעות המערכת.
         </p>
       </section>
 
@@ -180,6 +180,25 @@
       </section>
 
       <section class="page" data-page="system" hidden>
+        <nav class="subtabs" aria-label="מערכת">
+          <button type="button" data-page="system" aria-current="page">הודעות<b class="badge alert-badge" hidden>0</b></button>
+          <button type="button" data-page="commands">פקודות לבקר</button>
+        </nav>
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">הודעות מהבקר</h2>
+            <button class="btn small" id="clearAlerts" type="button">נקה</button>
+          </div>
+          <ul id="alertList" class="list log"></ul>
+          <p id="alertEmpty" class="empty-small">אין הודעות עדיין.</p>
+        </div>
+      </section>
+
+      <section class="page" data-page="commands" hidden>
+        <nav class="subtabs" aria-label="מערכת">
+          <button type="button" data-page="system">הודעות<b class="badge alert-badge" hidden>0</b></button>
+          <button type="button" data-page="commands" aria-current="page">פקודות לבקר</button>
+        </nav>
         <div class="card" id="ctrlCard" hidden>
           <div class="card-head">
             <h2 class="card-title">מצב הבקר</h2>
@@ -189,19 +208,11 @@
         </div>
         <div class="card">
           <h2 class="card-title">פקודות לבקר</h2>
-          <div id="commands" class="cmds"></div>
+          <div id="commandList" class="cmds"></div>
           <details class="advanced">
             <summary>כיבוי תוספים ופעולות מתקדמות</summary>
             <div id="advCommands" class="cmds"></div>
           </details>
-        </div>
-        <div class="card">
-          <div class="card-head">
-            <h2 class="card-title">הודעות מהבקר</h2>
-            <button class="btn small" id="clearAlerts" type="button">נקה</button>
-          </div>
-          <ul id="alertList" class="list log"></ul>
-          <p id="alertEmpty" class="empty-small">אין הודעות עדיין.</p>
         </div>
       </section>
     </div>
@@ -235,7 +246,7 @@
     <button type="button" data-page="system">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"/></svg>
       <span>מערכת</span>
-      <b class="badge" id="alertBadge" hidden>0</b>
+      <b class="badge alert-badge" hidden>0</b>
     </button>
   </nav>
 
