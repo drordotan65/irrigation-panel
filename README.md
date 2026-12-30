@@ -18,7 +18,9 @@
 | שמות ברזים | `<device>/names` | מערך JSON עם retain, השמות מדף הבקר `/hn`. שם שהוקלד בטלפון קודם לו. |
 | פקודה | `<device>/command/` | `pause:NN`, `enable:NN`, `cut:NN:PP` (0–90), `deltap:D:NN`, `delday:D`, `getstate` |
 | מזג אוויר | `<device>/weather` | JSON עם retain, פירוט ב־`src/Mqtt/weather_panel.cpp`: מזג האוויר עכשיו, תחזית לפי יום, קיצור ההשקיה לפי מזג האוויר, מצב הלמידה של חיישני הלחות והשקיות שבוטלו. הלשונית מופיעה רק כשמודול OpenWeather פעיל בבקר. |
+| מוליכות קרקע | `<device>/ec`, `<device>/sensors/ecN` | JSON עם retain, פירוט ב־`src/AGLOBAL-H/ec.h`: ההגדרות (פועל, שמות וגבולות), וכל קריאה חדשה של חיישן 1–5. הדף, בתוך לשונית החיישנים, מופיע רק כשהמודול פועל. |
 | מצב דישון | `<device>/fert/status` | JSON עם retain: `on`, `run`, `done`, `state`, `name`, `report`, `group`, `paused`, `manual`, `tank`, `tankMax`, `dis` (הקושחה מכירה את `fertdisable`). לשונית הדישון מופיעה רק כשהבקר מדווח עליו. |
+| מסנן מים | `<device>/filter` | JSON עם retain, פירוט ב־`src/Filter/filter.cpp`: `m` (0 כבוי, 1 תזכורת, 2 שטיפה), `due`, `run`, `clog`, `l`/`sl` ליטרים/סף, `min`/`sh` דקות השקיה/סף בשעות, `dp`, `last`, `n`, `sec`. פקודות ב־`command/`: `filterclean`, `filterflush`, `filterstop`. הכרטיס בדף המים מופיע רק כשהמודול מופעל. |
 | תוכניות בבקר | `<device>/jobs/1` … `<device>/jobs/7` | JSON עם retain, יום אחד בכל הודעה (1 = ראשון): `t` תוכניות לפי זמן `[ברז,התחלה,סיום,פתוח]`, `c` טיימרים `[ברז,התחלה,סיום,חזרות,שניות]`, `l` לפי ליטרים `[ברז,התחלה,ליטרים,נותרו,פתוח]`. זמנים בדקות מחצות. הבקר שולח יום כשהוא משתנה; הפקודה `getjobs` ב־`command/` שולחת את כולם שוב. |
 | תוכנית בדקות | `<device>/programs/day` | `d1s5:00t2:20t3:5E` (מחליפה את היום) |
 | תוכנית בליטרים | `<device>/programs/liters` | `d1s5:00t2:40E` (מתווספת ליום) |

@@ -566,6 +566,15 @@ function createDemoClient(count) {
     send(`${d}/names`, JSON.stringify(['דשא', 'גדר חיה', 'TAP3']));
     stateSend();
   }, 200);
+  // the soil EC module (like Ec/ec.cpp)
+  const ecSend = id => send(`${d}/sensors/ec${id}`, JSON.stringify({ v: 1, ok: 1, st: id === 1 ? 2 : 0,
+    t: Math.floor(Date.now() / 1000) - new Date().getTimezoneOffset() * 60,
+    ec: Math.round((id === 1 ? 2050 : 1240) + Math.random() * 40), c: 224, m: 275 + id * 10 }));
+  setTimeout(() => {
+    send(`${d}/ec`, JSON.stringify({ v: 1, on: 1, s: [['עגבניות', 600, 1900], ['', 0, 0], ['', 0, 0], ['', 0, 0], ['', 0, 0]] }));
+    ecSend(1); ecSend(2);
+  }, 600);
+  timers.ec = setInterval(() => ecSend(1 + Math.floor(Math.random() * 2)), 30000);
   // the OpenWeather module (like weather_panel.cpp)
   const weatherSend = () => {
     const local = Math.floor(Date.now() / 1000) - new Date().getTimezoneOffset() * 60;
@@ -630,6 +639,31 @@ function createDemoClient(count) {
     ...fert, name: FERT_NAMES[fert.paused ? 13 : fert.state] || 'UNKNOWN',
     report: fert.paused ? 'PAUSED' : fert.run ? 'RUNNING' : 'NON' }));
   setTimeout(fertStatus, 500);
+
+  // a water filter that is flushed (like Filter/filter.cpp)
+  const filter = { m: 2, due: 0, run: 0, clog: 0, l: 13400, sl: 20000, min: 250, sh: 6, dp: 0, last: Math.floor(Date.now() / 1000) - 3 * 86400, n: 14, sec: 6 };
+  const filterStatus = () => send(`${d}/filter`, JSON.stringify(filter));
+  setTimeout(filterStatus, 500);
+  const filterCommand = cmd => {
+    const reply = t => send(`${d}/alert/`, 'מסנן: ' + t);
+    const clean = () => {
+      const t = new Date();
+      Object.assign(filter, { l: 0, min: 0, due: 0, last: Math.floor(t / 1000) - t.getTimezoneOffset() * 60 });
+    };
+    if (cmd === 'filterclean') { clean(); reply('נרשם שהמסנן נוקה, הספירה התחילה מחדש'); }
+    if (cmd === 'filterflush') {
+      if (filter.run) return reply('השטיפה כבר פועלת');
+      filter.run = 1;
+      reply('השטיפה התחילה');
+      timers.filter = setTimeout(() => { filter.run = 0; filter.n++; clean(); filterStatus(); }, filter.sec * 1000);
+    }
+    if (cmd === 'filterstop') {
+      reply(filter.run ? 'השטיפה הופסקה' : 'אין שטיפה פעילה');
+      clearTimeout(timers.filter);
+      filter.run = 0;
+    }
+    filterStatus();
+  };
   const fertStep = () => {
     clearTimeout(timers.fert);
     if (!fert.run || fert.paused) return;
@@ -675,6 +709,7 @@ function createDemoClient(count) {
       if (topic.endsWith('/command/')) {
         if (replies[payload]) send(`${d}/alert/`, replies[payload]);
         if (payload.startsWith('fert')) fertCommand(payload);
+        if (payload.startsWith('filter')) filterCommand(payload);
         if (payload === 'getjobs') jobsAll();
         panelCommand(payload);
         return;

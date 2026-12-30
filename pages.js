@@ -22,6 +22,7 @@
  *   <device>/state                 retained JSON, see src/Mqtt/app_panel.cpp
  *   <device>/names                 retained JSON array, the tap names set on the controller
  *   <device>/command/ pause:NN | enable:NN | cut:NN:PP | deltap:D:NN | delday:D | getstate
+ *   <device>/ec, sensors/ecN      retained JSON, the soil EC module, see src/AGLOBAL-H/ec.h
  *   <device>/weather               retained JSON, the OpenWeather module, see src/Mqtt/weather_panel.cpp
  * Older firmware has no online/state/names/weather; the options that need them stay hidden.
  *   <device>/command/ fert:<g> | fertpause | fertresume | fertstop | fertreset | fertdisable
@@ -35,13 +36,13 @@
  */
 
 const DATA_KEY = 'irrigation-panel.data.v1';
-const LIMITS = { moisture: 300, flow: 500, alerts: 200, skips: 30 };
+const LIMITS = { moisture: 300, ec: 300, flow: 500, alerts: 200, skips: 30 };
 const MOIST_MIN = 700;
 const MOIST_MAX = 2300;
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת']; // firmware day 1 = Sunday
 const DAYS_SHORT = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
-const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', fert: 'דישון', weather: 'מזג אוויר', system: 'הודעות המערכת', commands: 'פקודות לבקר' };
-const PARENT_TAB = { commands: 'system' }; // pages without a tab of their own
+const PAGE_TITLES = { valves: 'ברזים', sensors: 'חיישנים', water: 'מים', programs: 'תוכניות', fert: 'דישון', weather: 'מזג אוויר', ec: 'מוליכות קרקע (EC)', system: 'הודעות המערכת', commands: 'פקודות לבקר' };
+const PARENT_TAB = { commands: 'system', ec: 'sensors' }; // pages without a tab of their own
 const FERT_GROUPS = 10; // firmware GROUPS: 0..9
 // fertilization_state -> Hebrew (Fertilizer.cpp fertStates); 150 = finished, report shown
 const FERT_STATES = {
@@ -86,7 +87,7 @@ const Pages = (() => {
   // ---------- storage ----------
 
   function emptyData() {
-    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null, jobs: {}, state: null, tapNames: [], weather: null, skips: [] };
+    return { moisture: {}, switches: {}, flow: [], alerts: [], fert: null, filter: null, jobs: {}, state: null, tapNames: [], weather: null, skips: [], ec: {}, ecSet: null };
   }
 
   function readAll() {
@@ -128,6 +129,16 @@ const Pages = (() => {
       trim(list, LIMITS.moisture);
       save();
       if (current === 'sensors') renderSensors();
+    } else if ((m = rest.match(/^sensors\/ec([1-5])$/))) {
+      onEc(m[1], text, now);
+    } else if (rest === 'ec') {
+      let set;
+      try { set = JSON.parse(text); } catch { return; }
+      if (!set || typeof set !== 'object' || !(set.v >= 1)) return;
+      data.ecSet = { on: set.on === 1, s: Array.isArray(set.s) ? set.s.filter(Array.isArray) : [] };
+      save();
+      renderEcTab();
+      if (current === 'ec') renderEc();
     } else if ((m = rest.match(/^sensors\/switch(\d+)$/))) {
       data.switches[m[1]] = [now, text.trim()];
       save();
@@ -197,6 +208,13 @@ const Pages = (() => {
       save();
       renderWeatherTab();
       if (current === 'weather') renderWeather();
+    } else if (rest === 'filter') {
+      let f;
+      try { f = JSON.parse(text); } catch { return; }
+      if (!f || typeof f !== 'object') return;
+      data.filter = f.m > 0 ? f : null;
+      save();
+      if (current === 'water') renderFilter();
     } else if (rest === 'fert/status') {
       let st;
       try { st = JSON.parse(text); } catch { return; }
@@ -218,7 +236,7 @@ const Pages = (() => {
 
   function subscriptions(device) {
     return [`${device}/sensors/#`, `${device}/alert/#`, `${device}/fert/#`, `${device}/info`, `${device}/jobs/+`,
-      `${device}/online/+`, `${device}/state`, `${device}/names`, `${device}/weather`];
+      `${device}/online/+`, `${device}/state`, `${device}/names`, `${device}/weather`, `${device}/filter`, `${device}/ec`];
   }
 
   // Separate, because a broker without the recorder may refuse it.
@@ -309,6 +327,13 @@ const Pages = (() => {
       trim(list, LIMITS.moisture);
       data.moisture[id] = list;
     }
+    for (const [id, pts] of Object.entries(h.ec || {})) {
+      if (!Array.isArray(pts) || !pts.length) continue;
+      const mine = (data.ec[id] ||= { last: null, pts: [] });
+      const last = pts[pts.length - 1][0];
+      mine.pts = pts.concat(mine.pts.filter(p => p[0] > last + SAME_MS));
+      trim(mine.pts, LIMITS.ec);
+    }
     for (const [id, sw] of Object.entries(h.switches || {})) {
       const mine = data.switches[id];
       if (!mine || sw[0] > mine[0]) data.switches[id] = sw;
@@ -322,6 +347,7 @@ const Pages = (() => {
     data.serverHistory = h.ts;
     save();
     if (current === 'sensors') renderSensors();
+    if (current === 'ec') renderEc();
     if (current === 'water') renderWater();
     if (current === 'system') renderAlerts();
   }
@@ -365,7 +391,7 @@ const Pages = (() => {
       else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
       else el.setAttribute(k, v === true ? '' : v);
     }
-    for (const c of children.flat()) if (c != null) el.append(c);
+    for (const c of children.flat()) if (c != null && c !== false && c !== '') el.append(c);
     return el;
   }
 
@@ -390,12 +416,14 @@ const Pages = (() => {
   const hideTip = () => { $('#chartTip').hidden = true; };
 
   // Line over time. points: [[ts, value], ...] oldest first.
-  function lineChart(points, label) {
+  // limits: dashed lines, min: lowest value of the scale, fmt: value -> text of the tip
+  function lineChart(points, label, { limits = [], min = -Infinity, fmt = fmtNum } = {}) {
     const W = 320, H = 110, L = 38, R = 10, T = 10, B = 20;
     const svgEl = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': label });
-    const vals = points.map(p => p[1]);
+    const vals = points.map(p => p[1]).concat(limits);
     let lo = Math.min(...vals), hi = Math.max(...vals);
     if (hi - lo < 20) { lo -= 10; hi += 10; }
+    lo = Math.max(lo, min);
     const x0 = points[0][0], x1 = points[points.length - 1][0];
     const X = t => L + ((t - x0) / (x1 - x0 || 1)) * (W - L - R);
     const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
@@ -406,6 +434,7 @@ const Pages = (() => {
       t.textContent = fmtNum(v);
       svgEl.append(t);
     }
+    for (const v of limits) svgEl.append(s('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: 'limit' }));
     const tStart = s('text', { x: L, y: H - 4, class: 'axis', 'text-anchor': 'start' });
     tStart.textContent = fmtTime(x0);
     const tEnd = s('text', { x: W - R, y: H - 4, class: 'axis', 'text-anchor': 'end' });
@@ -430,7 +459,7 @@ const Pages = (() => {
       cross.setAttribute('x1', X(best[0])); cross.setAttribute('x2', X(best[0]));
       hot.setAttribute('cx', X(best[0])); hot.setAttribute('cy', Y(best[1]));
       cross.setAttribute('visibility', 'visible'); hot.setAttribute('visibility', 'visible');
-      showTip(e, `${fmtTime(best[0])} · ${fmtNum(best[1])}`);
+      showTip(e, `${fmtTime(best[0])} · ${fmt(best[1])}`);
     });
     hit.addEventListener('pointerleave', () => {
       cross.setAttribute('visibility', 'hidden'); hot.setAttribute('visibility', 'hidden'); hideTip();
@@ -512,9 +541,78 @@ const Pages = (() => {
     }
   }
 
+  // ---------- soil EC page ----------
+
+  const EC_SILENT_MS = 6 * 3600 * 1000; // like the page of the controller
+  const EC_WINDOW_MS = 30 * 86400 * 1000;
+  const ecOn = () => !!data.ecSet && data.ecSet.on;
+
+  // one reading of sensor id; the retained message comes again on every connect
+  function onEc(id, text, now) {
+    let r;
+    try { r = JSON.parse(text); } catch { return; }
+    if (!r || typeof r !== 'object' || !(r.v >= 1)) return;
+    const ok = r.ok === 1;
+    if (ok && ![r.ec, r.c, r.m].every(Number.isFinite)) return;
+    const e = (data.ec[id] ||= { last: null, pts: [] });
+    const again = r.t > 0 && !!e.last && e.last.t === r.t;
+    const ts = again ? e.last.ts : r.t > 0 ? Math.min(now, ctrlTime(r.t)) : now;
+    e.last = { t: r.t, ts, ok, ec: r.ec, c: r.c, m: r.m, st: r.st };
+    if (ok && !again) {
+      e.pts = e.pts.filter(p => p[0] !== ts);
+      e.pts.push([ts, r.ec, r.c, r.m]);
+      e.pts.sort((a, b) => a[0] - b[0]);
+      trim(e.pts, LIMITS.ec);
+    }
+    save();
+    if (current === 'ec') renderEc();
+  }
+
+  function renderEcTab() {
+    document.querySelectorAll('.ec-tabs').forEach(t => { t.hidden = !ecOn(); });
+    if (!ecOn() && current === 'ec') go('sensors');
+  }
+
+  function renderEc() {
+    const list = $('#ecList');
+    list.innerHTML = '';
+    const ids = Object.keys(data.ec).filter(id => data.ec[id].last || data.ec[id].pts.length).sort((a, b) => a - b);
+    $('#ecEmpty').hidden = ids.length > 0;
+    for (const id of ids) {
+      const { last, pts } = data.ec[id];
+      const [name, low, high] = (data.ecSet && data.ecSet.s[id - 1]) || ['', 0, 0];
+      const ok = !!last && last.ok;
+      const shown = ok ? last : null;
+      const ts = last ? last.ts : pts[pts.length - 1][0];
+      const silent = Date.now() - ts > EC_SILENT_MS;
+      const title = `חיישן EC ${id}` + (name ? ` · ${name}` : '');
+      const tenth = v => (v / 10).toFixed(1);
+      const recent = pts.filter(p => p[0] >= Date.now() - EC_WINDOW_MS);
+      const limits = [low, high].filter(v => v > 0);
+      const range = [low > 0 && `תחתון ${fmtNum(low)}`, high > 0 && `עליון ${fmtNum(high)}`].filter(Boolean).join(' · ');
+      list.append(h('article', { class: 'card sensor' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: title }),
+          h('span', { class: silent ? 'small ec-bad' : 'muted small', text: ago(ts) })),
+        shown && h('div', { class: 'big' }, h('bdi', { dir: 'ltr' }, fmtNum(shown.ec), h('small', { text: ' µS/cm' }))),
+        shown && shown.st === 2 && h('div', { class: 'ec-bad', text: 'מעל הגבול' }),
+        shown && shown.st === 1 && h('div', { class: 'ec-bad', text: 'מתחת לגבול' }),
+        last && !ok && h('div', { class: 'ec-bad', text: 'הקופסה משדרת, אבל החיישן לא עונה לה' }),
+        shown && h('div', { class: 'muted small', text: `לחות ${ltr(tenth(shown.m) + '%')} · טמפרטורה ${ltr(tenth(shown.c) + '°C')}` }),
+        range && h('div', { class: 'muted small', text: `גבולות: ${range}` }),
+        ...(recent.length >= 2 ? [
+          h('h4', { class: 'chart-title', text: 'EC (µS/cm)' }),
+          lineChart(recent.map(p => [p[0], p[1]]), `${title}, EC, עד 30 ימים`, { limits, min: 0, fmt: v => ltr(`${fmtNum(v)} µS/cm`) }),
+          h('h4', { class: 'chart-title', text: 'לחות (%)' }),
+          lineChart(recent.map(p => [p[0], p[3] / 10]), `${title}, לחות, עד 30 ימים`, { min: 0, fmt: v => ltr(`${v.toFixed(1)}%`) }),
+        ] : [h('p', { class: 'muted small', text: 'הגרף יופיע אחרי כמה קריאות.' })])));
+    }
+  }
+
   // ---------- water page ----------
 
   function renderWater() {
+    renderFilter();
     const now = Date.now();
     const today = dayKey(now);
     const days = [];
@@ -883,6 +981,56 @@ const Pages = (() => {
     label.title = deviceName() ? settings.device : '';
   }
 
+  // ---------- water filter ----------
+
+  // Shown only while the module is on in the controller (Filter/filter.cpp). m: 1 = reminder, 2 = flushing.
+  function renderFilter() {
+    const f = data.filter;
+    $('#filterCard').hidden = !f;
+    if (!f) return;
+    const backwash = f.m === 2, run = f.run === 1;
+    const [label, warn] = run ? ['שוטף עכשיו', false]
+      : f.clog === 1 ? ['סתום גם אחרי 3 שטיפות', true]
+      : f.due === 1 ? (backwash ? ['ימתין להשקיה ויישטף', false] : ['הגיע הזמן לנקות', true])
+      : ['תקין', false];
+    $('#filterState').textContent = label;
+    $('#filterState').dataset.level = warn ? 'warn' : '';
+
+    const bars = $('#filterBars');
+    bars.innerHTML = '';
+    const bar = (name, value, max, text) => bars.append(h('div', { class: 'filter-bar' },
+      h('div', { class: 'fert-tank-head' }, h('span', { text: name }), h('span', { text })),
+      h('progress', { max: String(max), value: String(Math.min(value, max)), 'aria-label': `${name}: ${text}` })));
+    const one = v => v.toLocaleString('he-IL', { maximumFractionDigits: 1 });
+    if (f.sl > 0) bar('מים מאז הניקוי', f.l, f.sl, `${one(f.l / 1000)} מתוך ${one(f.sl / 1000)} מ״ק`);
+    if (f.sh > 0) bar('השקיה מאז הניקוי', f.min / 60, f.sh, `${one(f.min / 60)} מתוך ${f.sh} שעות`);
+
+    // the controller sends its own local time, as if it were UTC
+    const when = f.last > 0 ? new Date(f.last * 1000).toLocaleString('he-IL',
+      { timeZone: 'UTC', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'לא נרשם';
+    const rows = [['אופן הפעולה', backwash ? `שטיפה אוטומטית, ${f.sec} שניות` : 'תזכורת לניקוי'], ['ניקוי אחרון', when]];
+    if (f.dp > 0) rows.push(['מפסק הפרש לחץ', `מפסק ${f.dp}`]);
+    if (backwash) rows.push(['מספר שטיפות', String(f.n)]);
+    const facts = $('#filterFacts');
+    facts.innerHTML = '';
+    for (const [k, v] of rows) facts.append(h('div', {}, h('dt', { text: k }), h('dd', { text: v })));
+
+    $('#filterFlush').hidden = !backwash || run;
+    $('#filterStop').hidden = !run;
+    $('#filterClean').hidden = run;
+    for (const id of ['#filterFlush', '#filterStop', '#filterClean']) $(id).disabled = !isConnected();
+  }
+
+  function initFilter() {
+    const send = (payload, label, question) => {
+      if (question && !confirm(question)) return;
+      publish('command/', payload, () => toast(`נשלח: ${label}`));
+    };
+    $('#filterFlush').addEventListener('click', () => send('filterflush', 'שטיפת המסנן', 'לשטוף את המסנן עכשיו?'));
+    $('#filterStop').addEventListener('click', () => send('filterstop', 'הפסקת השטיפה'));
+    $('#filterClean').addEventListener('click', () => send('filterclean', 'המסנן נוקה', 'לרשום שהמסנן נוקה ולהתחיל את הספירה מחדש?'));
+  }
+
   // ---------- fertilizer ----------
 
   // The tab shows only for controllers that report a fertilizer state.
@@ -1120,6 +1268,7 @@ const Pages = (() => {
 
   function go(page) {
     if (!PAGE_TITLES[page]) page = 'valves';
+    if (page === 'ec' && !ecOn()) page = 'sensors';
     current = page;
     document.querySelectorAll('.page').forEach(p => { p.hidden = p.dataset.page !== page; });
     document.querySelectorAll('.tabbar button').forEach(b => {
@@ -1129,6 +1278,7 @@ const Pages = (() => {
     $('#pageTitle').textContent = PAGE_TITLES[page];
     hideTip();
     if (page === 'sensors') renderSensors();
+    if (page === 'ec') renderEc();
     if (page === 'water') renderWater();
     if (page === 'system') renderAlerts();
     if (page === 'commands') renderController();
@@ -1150,10 +1300,12 @@ const Pages = (() => {
       renderAlerts();
     });
     setupFert();
+    initFilter();
     $('#ctrlRefresh').addEventListener('click', () => command('getstate', 'בקשת מצב עדכני'));
     // refresh "x minutes ago" labels
     setInterval(() => {
       if (current === 'sensors') renderSensors();
+      if (current === 'ec') renderEc();
       if (current === 'fert') renderFert();
       if (current === 'weather') renderWeather();
     }, 60000);
@@ -1171,6 +1323,7 @@ const Pages = (() => {
     buildFert();
     renderFertTab();
     renderWeatherTab();
+    renderEcTab();
     renderName();
     renderBadge();
     go(location.hash.slice(1));
@@ -1194,6 +1347,14 @@ const Pages = (() => {
         v = Math.min(MOIST_MAX, Math.max(MOIST_MIN, v + (Math.random() - 0.45) * 40));
         list.push([t, Math.round(v)]);
       }
+    }
+    for (const id of [1, 2]) {
+      const pts = [];
+      for (let t = now - 20 * 86400000; t < now - 3600000; t += 3 * 3600000) {
+        const d = (t - now) / 86400000;
+        pts.push([t, Math.round(1100 + id * 200 + 350 * Math.sin(d / 3 + id)), Math.round(215 + 25 * Math.sin(d * 6.28)), Math.round(280 + 60 * Math.sin(d / 1.5))]);
+      }
+      data.ec[id] = { last: null, pts };
     }
     data.switches['1'] = [now - 3600000, '1'];
     data.switches['2'] = [now - 7200000, '0'];

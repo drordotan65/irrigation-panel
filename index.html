@@ -46,6 +46,10 @@
       </section>
 
       <section class="page" data-page="sensors" hidden>
+        <nav class="subtabs ec-tabs" aria-label="חיישנים" hidden>
+          <button type="button" data-page="sensors" aria-current="page">לחות ומפסקים</button>
+          <button type="button" data-page="ec">מוליכות (EC)</button>
+        </nav>
         <h2 class="section-title">לחות אדמה</h2>
         <div id="moistList" class="cards"></div>
         <p id="moistEmpty" class="empty-small">עוד לא התקבלו קריאות לחות.</p>
@@ -58,6 +62,18 @@
         </p>
       </section>
 
+      <section class="page" data-page="ec" hidden>
+        <nav class="subtabs ec-tabs" aria-label="חיישנים" hidden>
+          <button type="button" data-page="sensors">לחות ומפסקים</button>
+          <button type="button" data-page="ec" aria-current="page">מוליכות (EC)</button>
+        </nav>
+        <div id="ecList" class="cards"></div>
+        <p id="ecEmpty" class="empty-small">עוד לא התקבלו קריאות EC.</p>
+        <p class="hint">
+          הבקר שולח כל קריאה חדשה שהוא מקבל מקופסת החיישן. השמות והגבולות נקבעים בדף "מוליכות קרקע (EC)" של הבקר.
+        </p>
+      </section>
+
       <section class="page" data-page="water" hidden>
         <div class="stats">
           <div class="stat"><span class="stat-label">היום</span><span class="stat-value"><span id="waterToday">0</span> <small>ליטר</small></span></div>
@@ -66,6 +82,19 @@
         <div class="card">
           <h2 class="card-title">ליטרים ביום</h2>
           <div id="waterChart"></div>
+        </div>
+        <div class="card" id="filterCard" hidden>
+          <div class="card-head">
+            <h2 class="card-title">מסנן מים</h2>
+            <span class="filter-state" id="filterState"></span>
+          </div>
+          <div id="filterBars"></div>
+          <dl class="facts" id="filterFacts"></dl>
+          <div class="fert-actions">
+            <button class="btn" id="filterFlush" type="button">שטוף עכשיו</button>
+            <button class="btn danger-outline" id="filterStop" type="button">הפסק שטיפה</button>
+            <button class="btn" id="filterClean" type="button">ניקיתי את המסנן</button>
+          </div>
         </div>
         <div class="card" id="waterTableCard">
           <h2 class="card-title">לפי ברז</h2>
